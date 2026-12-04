@@ -1,190 +1,96 @@
 package org.futo.inputmethod.latin.uix.actions
 
-import org.futo.inputmethod.engine.general.ActionTextTransaction
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class VoiceDraftSafetyTest {
-    private class Editor(sanitize: (String) -> String = { it }) {
+    private class Editor {
         var text = "Keep selected draft."
-        private var selectionStart = 5
-        private var selectionEnd = 13
-        var writes = 0
-        var finishes = 0
-        val events = mutableListOf<String>()
-        val queue = ArrayDeque<() -> Unit>()
-        private fun replaceSelection(value: String) {
-            text = text.take(selectionStart) + value + text.drop(selectionEnd)
-            selectionEnd = selectionStart + value.length
-            writes++
-        }
-        val transaction = ActionTextTransaction(
-            prepare = {}, writePartial = { replaceSelection(it) },
-            writeFinal = { replaceSelection(it) }, finish = { finishes++ }
-        )
+        var focused = true
+        var acceptWrite = true
+        val writes = mutableListOf<String>()
+        val completions = mutableListOf<Pair<String, Boolean>>()
         val voice = VoiceResultDelivery(
-            dispatch = { queue.addLast(it) }, sanitize = sanitize,
-            commit = { transaction.commit(it) }, cancelInput = { transaction.cancel() },
-            completed = { if (it.isNotBlank()) events.add("announce:$it"); events.add("close") }
+            previewEnabled = false,
+            supportsSegmentPreview = true,
+            isFocused = { focused },
+            write = { replacement ->
+                writes.add(replacement)
+                if (acceptWrite) text = text.replaceRange(5, 13, replacement)
+                acceptWrite
+            },
+            completed = { transcript, inserted -> completions.add(transcript to inserted) }
         )
-        fun drain() { while (queue.isNotEmpty()) queue.removeFirst()() }
     }
 
-    @Test fun cancelledLivePreviewIsRemovedWithoutCommittingIt() {
-        val operations = mutableListOf<String>()
-        val transaction = ActionTextTransaction(
-            prepare = {},
-            writePartial = { operations.add("preview ${it}") },
-            writeFinal = { operations.add("commit ${it}") },
-            finish = { operations.add("finish") },
-            discardPartial = { operations.add("discard") }
-        )
-
-        transaction.updatePartial("words")
-        transaction.cancel()
-        transaction.commit("late final")
-
-        assertEquals(listOf("preview words", "discard", "finish"), operations)
-    }
-
-    @Test fun recognitionPartialsLeaveDraftUntouchedUntilFinalResult() {
+    @Test fun previewLeavesSelectionUntouchedUntilFinalResult() {
         val editor = Editor()
-        editor.voice.partialResult("unfinished")
-        editor.voice.partialResult("unfinished sentence")
-        editor.drain()
+        editor.voice.preview("unfinished")
+        editor.voice.preview("unfinished sentence")
         assertEquals("Keep selected draft.", editor.text)
-        assertEquals(0, editor.writes)
+        assertTrue(editor.writes.isEmpty())
+
         editor.voice.deliver("replacement")
-        editor.drain()
+
         assertEquals("Keep replacement draft.", editor.text)
-        assertEquals(1, editor.writes)
+        assertEquals(listOf("replacement"), editor.writes)
+        assertEquals(listOf("replacement" to true), editor.completions)
     }
 
-    @Test fun cancellationPreservesSelectedDraftAndRejectsLateText() {
-        val editor = Editor()
-        editor.transaction.cancel()
-        editor.transaction.commit("late")
-        editor.transaction.cancel()
-        assertEquals("Keep selected draft.", editor.text)
-        assertEquals(0, editor.writes)
-        assertEquals(1, editor.finishes)
-    }
-
-    @Test fun emptyRecognitionPreservesSelectionAndClosesWithoutAnnouncement() {
-        val editor = Editor()
-        editor.voice.deliver("")
-        editor.drain()
-        assertEquals("Keep selected draft.", editor.text)
-        assertEquals(0, editor.writes)
-        assertEquals(listOf("close"), editor.events)
-        assertTrue(editor.voice.isCompleted)
-    }
-
-    @Test fun whitespaceRecognitionPreservesSelection() {
-        val editor = Editor()
-        editor.voice.deliver(" \n\t ")
-        editor.drain()
-        assertEquals("Keep selected draft.", editor.text)
-        assertEquals(0, editor.writes)
-        assertEquals(listOf("close"), editor.events)
-    }
-
-    @Test fun sanitizerCanStripResultToEmptyWithoutDeletingSelection() {
-        val editor = Editor(sanitize = { "" })
-        editor.voice.deliver(".")
-        editor.drain()
-        assertEquals("Keep selected draft.", editor.text)
-        assertEquals(0, editor.writes)
-        assertEquals(listOf("close"), editor.events)
-    }
-
-    @Test fun cancellationWhileFinalResultIsQueuedSuppressesAllDeliveryEffects() {
-        val editor = Editor()
-        editor.voice.deliver("replacement")
-        editor.voice.invalidate()
-        editor.transaction.cancel()
-        editor.drain()
-        assertEquals("Keep selected draft.", editor.text)
-        assertTrue(editor.events.isEmpty())
-        assertFalse(editor.voice.isCompleted)
-    }
-
-    @Test fun callbacksAfterCloseCannotReviveWindow() {
+    @Test fun cancellationPreservesSelectedDraftAndRejectsLateCallbacks() {
         val editor = Editor()
         editor.voice.invalidate()
-        repeat(2) { editor.voice.deliver("late") }
-        editor.drain()
+        editor.voice.preview("unfinished")
+        editor.voice.deliver("late")
+
         assertEquals("Keep selected draft.", editor.text)
-        assertTrue(editor.events.isEmpty())
+        assertTrue(editor.writes.isEmpty())
+        assertTrue(editor.completions.isEmpty())
     }
 
-    @Test fun duplicateResultsReplaceSelectionAnnounceAndCloseExactlyOnce() {
+    @Test fun blankRecognitionPreservesSelectionAndCompletesWithoutAnEditorWrite() {
+        for (transcript in listOf("", " \n\t ")) {
+            val editor = Editor()
+            editor.voice.deliver(transcript)
+
+            assertEquals("Keep selected draft.", editor.text)
+            assertTrue(editor.writes.isEmpty())
+            assertEquals(listOf(transcript to true), editor.completions)
+        }
+    }
+
+    @Test fun fieldChangeSuppressesDeliveryAndCompletion() {
+        val editor = Editor()
+        editor.focused = false
+        editor.voice.deliver("stale")
+        editor.focused = true
+        editor.voice.deliver("stale")
+
+        assertEquals("Keep selected draft.", editor.text)
+        assertTrue(editor.writes.isEmpty())
+        assertTrue(editor.completions.isEmpty())
+    }
+
+    @Test fun duplicateResultReplacesSelectionAndCompletesExactlyOnce() {
         val editor = Editor()
         repeat(3) { editor.voice.deliver("replacement") }
-        assertFalse(editor.voice.isCompleted)
-        editor.drain()
-        assertEquals("Keep replacement draft.", editor.text)
-        assertEquals(1, editor.writes)
-        assertEquals(listOf("announce:replacement", "close"), editor.events)
-        assertTrue(editor.voice.isCompleted)
         editor.voice.invalidate()
-        assertTrue(editor.voice.isCompleted)
+
+        assertEquals("Keep replacement draft.", editor.text)
+        assertEquals(listOf("replacement"), editor.writes)
+        assertEquals(listOf("replacement" to true), editor.completions)
     }
 
-    @Test fun composingClientsKeepTheirLastPartialOnCancel() {
+    @Test fun rejectedFinalWritePreservesDraftAndReportsFullTranscriptOnce() {
         val editor = Editor()
-        editor.transaction.updatePartial("partial")
-        editor.transaction.cancel()
-        assertEquals("Keep partial draft.", editor.text)
-        assertEquals(2, editor.writes)
-        assertEquals(1, editor.finishes)
-    }
+        editor.acceptWrite = false
+        editor.voice.deliver("replacement")
+        editor.acceptWrite = true
+        editor.voice.deliver("replacement")
 
-    @Test fun emptyComposingUpdateStillGetsFinalized() {
-        val editor = Editor()
-        editor.transaction.updatePartial("")
-        editor.transaction.cancel()
-        assertEquals(2, editor.writes)
-        assertEquals(1, editor.finishes)
-    }
-
-    @Test fun fieldChangeInvalidationRejectsPartialFinalAndCancelWrites() {
-        val editor = Editor()
-        editor.transaction.invalidate()
-        editor.transaction.updatePartial("stale")
-        editor.transaction.commit("stale")
-        editor.transaction.cancel()
         assertEquals("Keep selected draft.", editor.text)
-        assertEquals(0, editor.writes)
-        assertEquals(0, editor.finishes)
-    }
-
-    @Test fun cursorRefreshCanInvalidateBeforeEditorWrite() {
-        var writes = 0
-        lateinit var transaction: ActionTextTransaction
-        transaction = ActionTextTransaction(
-            prepare = { transaction.invalidate() }, writePartial = { writes++ },
-            writeFinal = { writes++ }, finish = {}
-        )
-        transaction.commit("stale")
-        assertEquals(0, writes)
-    }
-
-    @Test fun closingCanJoinWorkerInvalidationWithoutHoldingDeliveryMonitor() {
-        val workerFinished = CountDownLatch(1)
-        lateinit var voice: VoiceResultDelivery
-        voice = VoiceResultDelivery(
-            dispatch = { it() }, sanitize = { it }, commit = {}, cancelInput = {},
-            completed = {
-                Thread { voice.invalidate(); workerFinished.countDown() }
-                    .apply { isDaemon = true }.start()
-                assertTrue(workerFinished.await(2, TimeUnit.SECONDS))
-            }
-        )
-        voice.deliver("result")
+        assertEquals(listOf("replacement"), editor.writes)
+        assertEquals(listOf("replacement" to false), editor.completions)
     }
 }

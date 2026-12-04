@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_transcript_history_title">Transcript history</string>
+    <string name="voice_transcript_history_subtitle">View the last 10 saved dictations on this device</string>
+    <string name="voice_transcript_history_empty">No saved transcripts.</string>
+    <string name="voice_transcript_history_copy">Copy</string>
+    <string name="voice_transcript_history_copied">Transcript copied.</string>
+    <string name="voice_transcript_history_copy_failed">Couldn’t copy transcript.</string>
+    <string name="voice_transcript_history_delete">Delete</string>
+    <string name="voice_transcript_history_clear">Clear all</string>
+    <string name="voice_transcript_history_clear_confirm">Delete all saved transcripts?</string>
+    <string name="voice_transcript_history_read_failed">Couldn’t load transcript history.</string>
+    <string name="voice_transcript_history_delete_failed">Couldn’t delete from transcript history.</string>
+</resources>

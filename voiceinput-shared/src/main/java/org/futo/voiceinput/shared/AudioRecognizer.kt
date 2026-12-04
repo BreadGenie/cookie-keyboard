@@ -23,6 +23,7 @@ import com.konovalov.vad.config.Mode
 import com.konovalov.vad.config.Model
 import com.konovalov.vad.config.SampleRate
 import com.konovalov.vad.models.VadModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -134,6 +135,9 @@ class AudioRecognizer(
     }
 
     private val streaming get() = recognizer as? StreamingFinalRecognizer
+    val supportsSegmentPreview: Boolean
+        get() = recognizer.segmentPreviewCapability() == SegmentPreviewCapability.Available
+
     private var streamedSamples = 0
     private fun capturedSamples() = if(streaming != null) streamedSamples else floatSamples.position()
     private fun capture(samples: ShortArray, count: Int) {
@@ -291,20 +295,20 @@ class AudioRecognizer(
     }
 
     private var diagnosticAdmission: Any? = null
-    // Terminal reports belong to the session that produced them; reset()/cancel() advance
-    // the epoch, so a failure observed after they closed the feed queue is stale.
+    // Reset and cancel invalidate all queued terminal reports for the old recording.
     private val sessions = RecordingSessionGuard()
     /** Reports a terminal failure only while its recording session is still the current one. */
     private suspend fun reportFailure(epoch: Long) {
-        withContext(Dispatchers.Main) {
-            if (sessions.claim(epoch)) { reset(); listener.modelLoadingFailed() }
+        sessions.report(epoch) {
+            reset()
+            listener.modelLoadingFailed()
         }
     }
     private fun releaseAdmission() {
         val token = diagnosticAdmission ?: return
         diagnosticAdmission = null
         // Job completion waits for blocking native work, even when its coroutine was cancelled.
-        val pending = listOfNotNull(modelJob, loadModelJob).filter { !it.isCompleted }
+        val pending = listOfNotNull(recorderJob, modelJob, loadModelJob).filter { !it.isCompleted }
         val remaining = java.util.concurrent.atomic.AtomicInteger(pending.size + 1)
         fun done() { if (remaining.decrementAndGet() == 0) org.futo.voiceinput.shared.opencl.VoiceWorkGate.release(token) }
         pending.forEach { it.invokeOnCompletion { done() } }
@@ -627,11 +631,9 @@ class AudioRecognizer(
     }
 
     private suspend fun reportMicrophoneFailure(epoch: Long) {
-        withContext(Dispatchers.Main) {
-            if (isRecording && sessions.claim(epoch)) {
-                reset()
-                listener.microphoneFailed()
-            }
+        sessions.report(epoch, eligible = { isRecording }) {
+            reset()
+            listener.microphoneFailed()
         }
     }
 
@@ -695,12 +697,7 @@ class AudioRecognizer(
 
     private suspend fun runModel(sessionEpoch: Long) {
         recorderJob?.join()
-        loadModelJob?.let {
-            if (it.isActive) {
-                println("Model was not finished loading...")
-                it.join()
-            }
-        }
+        loadModelJob?.join()
 
         val floatArray = floatSamples.array().sliceArray(0 until floatSamples.position())
 
@@ -734,13 +731,9 @@ class AudioRecognizer(
             else -> outputText
         }
 
-        yield()
-        lifecycleScope.launch {
-            withContext(Dispatchers.Main) {
-                yield()
-                releaseAdmission()
-                listener.finished(text)
-            }
+        sessions.report(sessionEpoch) {
+            releaseAdmission()
+            listener.finished(text)
         }
     }
 
@@ -770,10 +763,11 @@ class AudioRecognizer(
 
 /**
  * One recording session's terminal-outcome claim. [begin] ends any earlier session, so a
- * failure observed after reset()/cancel() is stale and loses its claim instead of reporting
- * a second outcome. Exactly one terminal report is accepted per session.
+ * terminal report queued before reset()/cancel() loses its claim when delivered.
  */
-internal class RecordingSessionGuard {
+internal class RecordingSessionGuard(
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main
+) {
     private val lock = Any()
     private var epoch = 0L
     private var claimed = false
@@ -781,5 +775,11 @@ internal class RecordingSessionGuard {
     fun begin(): Long = synchronized(lock) { epoch++; claimed = false; epoch }
     fun claim(observed: Long): Boolean = synchronized(lock) {
         if (observed != epoch || claimed) false else { claimed = true; true }
+    }
+
+    suspend fun report(observed: Long, eligible: () -> Boolean = { true }, deliver: () -> Unit) {
+        withContext(dispatcher) {
+            if (eligible() && claim(observed)) deliver()
+        }
     }
 }

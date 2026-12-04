@@ -1,46 +1,58 @@
 package org.futo.inputmethod.latin.uix.actions
 
-/**
- * Final-only voice delivery. Dispatch and host close must run on the UI thread.
- * Worker cancellation competes with queued delivery for one terminal claim.
- */
+/** One editor and one effective delivery mode for the lifetime of a dictation session. */
 internal class VoiceResultDelivery(
-    private val dispatch: (() -> Unit) -> Unit,
-    private val sanitize: (String) -> String,
-    private val commit: (String) -> Unit,
-    private val cancelInput: () -> Unit,
-    private val completed: (String) -> Unit
+    previewEnabled: Boolean,
+    supportsSegmentPreview: Boolean,
+    private val isFocused: () -> Boolean,
+    private val write: (String) -> Boolean,
+    private val completed: (transcript: String, fullyInserted: Boolean) -> Unit
 ) {
+    private val segments = if (previewEnabled && supportsSegmentPreview)
+        SegmentDelivery(write, isFocused) else null
+
     private enum class State { Pending, Cancelled, Completed }
     private var state = State.Pending
 
-    val isCompleted: Boolean
-        @Synchronized get() = state == State.Completed
-
-    @Synchronized
-    fun invalidate() {
+    @Synchronized fun invalidate() {
         if (state == State.Pending) state = State.Cancelled
     }
 
-    fun deliver(result: String) {
-        dispatch {
-            val claimed = synchronized(this) {
-                if (state == State.Pending) {
-                    state = State.Completed
-                    true
-                } else false
-            }
-            // Never hold the monitor across host effects: close can join a worker
-            // that is itself invalidating this delivery.
-            if (claimed) {
-                val text = if (result.isBlank()) "" else sanitize(result)
-                if (text.isBlank()) cancelInput() else commit(text)
-                completed(if (text.isBlank()) "" else result)
+    @Synchronized private fun claim(): Boolean {
+        if (state != State.Pending) return false
+        state = State.Completed
+        return true
+    }
+
+    /** Recognition callbacks and editor effects run on the main thread. */
+    fun preview(transcript: String) {
+        if (synchronized(this) { state == State.Pending }) segments?.preview(transcript)
+    }
+
+    fun deliver(transcript: String) {
+        if (!claim()) return
+        if (!isFocused()) return
+        val inserted = transcript.isBlank() || (segments?.finish(transcript) ?: write(transcript))
+        completed(transcript, inserted)
+    }
+}
+
+/** Only the double failure needs to retain a transcript for manual recovery. */
+internal sealed interface TranscriptOutcome {
+    data object Inserted : TranscriptOutcome
+    data object InsertedWithoutHistory : TranscriptOutcome
+    data object OpenHistory : TranscriptOutcome
+    data class CopyTranscript(val text: String) : TranscriptOutcome
+
+    companion object {
+        fun record(text: String, inserted: Boolean, save: (String) -> Boolean): TranscriptOutcome {
+            val saved = save(text)
+            return when {
+                inserted && saved -> Inserted
+                inserted -> InsertedWithoutHistory
+                saved -> OpenHistory
+                else -> CopyTranscript(text)
             }
         }
     }
-
-    // Internal recognition may stream; editor insertion waits for final delivery.
-    @Suppress("UNUSED_PARAMETER")
-    fun partialResult(result: String) = Unit
 }

@@ -1,6 +1,9 @@
 package org.futo.inputmethod.latin.uix.actions
 
 import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -44,6 +47,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -57,7 +62,7 @@ import org.futo.inputmethod.latin.uix.Action
 import org.futo.inputmethod.latin.uix.ActionWindow
 import org.futo.inputmethod.latin.uix.ActionBarHeight
 import org.futo.inputmethod.latin.uix.ActionSep
-import org.futo.inputmethod.latin.uix.ActionInputTransaction
+import org.futo.inputmethod.latin.uix.VoiceEditor
 import org.futo.inputmethod.latin.uix.actionBarColor
 import org.futo.inputmethod.latin.uix.safeKeyboardPadding
 import org.futo.inputmethod.latin.uix.CAN_EXPAND_SPACE
@@ -70,14 +75,15 @@ import org.futo.inputmethod.latin.uix.KeyboardManagerForAction
 import org.futo.inputmethod.latin.uix.ModelSelection
 import org.futo.inputmethod.latin.uix.PREFER_BLUETOOTH
 import org.futo.inputmethod.latin.uix.PersistentActionState
-import org.futo.inputmethod.latin.uix.ResourceHelper
 import org.futo.inputmethod.latin.uix.SEGMENT_PREVIEW
 import org.futo.inputmethod.latin.uix.USE_PERSONAL_DICT
 import org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.setSetting
 import org.futo.inputmethod.latin.uix.settings.SettingsActivity
-import org.futo.inputmethod.latin.uix.utils.ModelOutputSanitizer
+import org.futo.inputmethod.latin.uix.VoiceTranscriptHistory
+import org.futo.inputmethod.latin.uix.copyVoiceTranscript
+import org.futo.voiceinput.shared.RecognitionEngine
 import org.futo.inputmethod.latin.xlm.UserDictionaryObserver
 import org.futo.voiceinput.shared.DictationTrigger
 import org.futo.voiceinput.shared.ModelDoesNotExistException
@@ -95,6 +101,9 @@ import org.futo.voiceinput.shared.whisper.DecodingConfiguration
 import org.futo.voiceinput.shared.whisper.ModelManager
 import org.futo.voiceinput.shared.whisper.MultiModelRunConfiguration
 import java.util.Locale
+
+// Accepted transcripts reach storage in session completion order, even across keyboard windows.
+private val historyWriter = Dispatchers.IO.limitedParallelism(1)
 
 val SystemVoiceInputAction = Action(
     icon = R.drawable.mic_fill,
@@ -123,7 +132,14 @@ class VoiceInputPersistentState(val manager: KeyboardManagerForAction) : Persist
     }
 }
 
-internal abstract class VoiceInputToolbarWindow : ActionWindow() {
+internal abstract class VoiceInputToolbarWindow(protected val editor: VoiceEditor) : ActionWindow() {
+    fun isEditorFocused(): Boolean = editor.isFocused()
+
+    override fun close(): CloseResult {
+        editor.close()
+        return CloseResult.Default
+    }
+
     final override val onlyShowAboveKeyboard = true
 
     @Composable
@@ -140,8 +156,9 @@ internal abstract class VoiceInputToolbarWindow : ActionWindow() {
 
 private class VoiceInputActionWindow(
     val manager: KeyboardManagerForAction, val state: VoiceInputPersistentState,
-    val model: ModelLoader, val locales: List<Locale>
-) : VoiceInputToolbarWindow(), RecognizerViewListener {
+    val model: ModelLoader, val locales: List<Locale>, val engine: RecognitionEngine,
+    editor: VoiceEditor
+) : VoiceInputToolbarWindow(editor), RecognizerViewListener {
     val context = manager.getContext()
 
     private var shouldPlaySounds: Boolean = false
@@ -180,9 +197,7 @@ private class VoiceInputActionWindow(
                 languageSpecificModels = languageSpecificModels,
                 experimentalOpenCl = context.getSetting(EXPERIMENTAL_OPENCL),
                 fastDictation = context.getSetting(EXPERIMENTAL_OPENCL_FAST),
-                engine = org.futo.voiceinput.shared.RecognitionEngine.fromPreference(
-                    context.getSetting(org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE),
-                    android.os.Build.VERSION.SDK_INT >= 27 && org.futo.voiceinput.shared.provisioning.ModelCatalog.parakeetInstalled(context.filesDir))
+                engine = engine
             ),
             decodingConfiguration = DecodingConfiguration(
                 glossary = glossary,
@@ -211,44 +226,49 @@ private class VoiceInputActionWindow(
     // bound to the focused editor at that moment. Later field changes close
     // this window, so no segment can migrate to a different editor.
     private val segmentPreview = context.getSetting(SEGMENT_PREVIEW)
-    private var inputTransaction: ActionInputTransaction? =
-        if (segmentPreview) manager.createSegmentInputTransaction() else null
+    private var resultDelivery: VoiceResultDelivery? = null
+    private var wasFinished = false
+    private var closed = false
+    private var recovery by mutableStateOf<TranscriptOutcome?>(null)
     private var stopRequested = false
     private var recordingStarted by mutableStateOf(false)
     private var microphoneSwitchError by mutableStateOf(false)
     private var microphoneSwitchErrorJob: Job? = null
 
-    private fun ensureTransaction(): ActionInputTransaction? {
-        if (inputTransaction == null) inputTransaction = manager.createInputTransaction()
-        return inputTransaction
-    }
-
-    private val segmentDelivery = SegmentDelivery(
-        write = { text -> ensureTransaction()?.commitSegment(text) == true },
-        isFocused = { inputTransaction?.isFocused() != false }
-    )
-
-    private val resultDelivery = VoiceResultDelivery(
-        dispatch = { delivery -> manager.getLifecycleScope().launch(Dispatchers.Main) { delivery() } },
-        sanitize = { result ->
-            // Final-only keeps one editor context for the single insertion.
-            // Segment preview reuses the transaction that delivered its segments.
-            val transaction = ensureTransaction()
-            if (segmentPreview) result else ModelOutputSanitizer.sanitize(result, transaction?.textContext)
-        },
-        commit = { text ->
-            if (segmentPreview) {
-                // Stop inserts only speech not already delivered as segments.
-                segmentDelivery.finish(text)
-                inputTransaction?.finishSegments()
-            } else inputTransaction?.commit(text)
-        },
-        cancelInput = { inputTransaction?.cancel() },
-        completed = { result ->
-            if (result.isNotBlank()) manager.announce(result)
+    private fun complete(transcript: String, inserted: Boolean) {
+        resultDelivery = null
+        wasFinished = true
+        recognizerView.value?.closeCompleted()
+        if (transcript.isBlank()) {
             manager.closeActionWindow()
+            return
         }
-    )
+        manager.getLifecycleScope().launch(start = CoroutineStart.UNDISPATCHED) {
+            val outcome = withContext(historyWriter + NonCancellable) {
+                TranscriptOutcome.record(transcript, inserted, VoiceTranscriptHistory(context)::add)
+            }
+            if (closed) return@launch
+            if (!editor.isFocused()) {
+                manager.closeActionWindow()
+                return@launch
+            }
+            when (outcome) {
+                TranscriptOutcome.OpenHistory -> recovery = outcome
+                is TranscriptOutcome.CopyTranscript -> {
+                    recovery = outcome
+                    Toast.makeText(context, R.string.voice_recovery_needed, Toast.LENGTH_LONG).show()
+                }
+                TranscriptOutcome.Inserted -> {
+                    manager.announce(transcript)
+                    manager.closeActionWindow()
+                }
+                TranscriptOutcome.InsertedWithoutHistory -> {
+                    Toast.makeText(context, R.string.voice_history_save_failed, Toast.LENGTH_SHORT).show()
+                    manager.closeActionWindow()
+                }
+            }
+        }
+    }
 
     private val initJob = manager.getLifecycleScope().launch(Dispatchers.Default) {
         yield()
@@ -269,6 +289,14 @@ private class VoiceInputActionWindow(
         }
 
         withContext(Dispatchers.Main) {
+            if (!editor.isFocused()) {
+                manager.closeActionWindow()
+                return@withContext
+            }
+            resultDelivery = VoiceResultDelivery(
+                segmentPreview, recognizerView.supportsSegmentPreview, editor::isFocused,
+                editor::insert, ::complete
+            )
             this@VoiceInputActionWindow.recognizerView.value = recognizerView
             recognizerView.reset(preserveFastResidency = true)
             recognizerView.start()
@@ -289,6 +317,29 @@ private class VoiceInputActionWindow(
 
     @Composable
     override fun Toolbar() {
+        val outcome = recovery
+        if (outcome != null) {
+            val text = (outcome as? TranscriptOutcome.CopyTranscript)?.text
+            VoiceToolbarRow(manager::closeActionWindow, R.string.voice_recovery_dismiss) {
+                if (text != null) {
+                    Text(text, Modifier.weight(1f).horizontalScroll(rememberScrollState()), maxLines = 1)
+                    TextButton(onClick = {
+                        if (editor.isFocused()) {
+                            if (copyVoiceTranscript(context, text)) manager.closeActionWindow()
+                            else Toast.makeText(context, R.string.voice_transcript_history_copy_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text(stringResource(android.R.string.copy)) }
+                } else {
+                    Text(stringResource(R.string.voice_delivery_incomplete), Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = {
+                        manager.closeActionWindow()
+                        SettingsActivity.openToNavDest(context, "voiceTranscriptHistory")
+                    }) { Text(stringResource(R.string.voice_open_history)) }
+                }
+            }
+            return
+        }
         val recognizer = recognizerView.value
         val view = recognizer?.currentView
         val device = recognizer?.microphone
@@ -352,31 +403,28 @@ private class VoiceInputActionWindow(
     }
 
     override fun close(): CloseResult {
-        resultDelivery.invalidate()
-        segmentDelivery.cancel()
-        inputTransaction?.cancel()
+        closed = true
+        recovery = null
+        resultDelivery?.invalidate()
+        resultDelivery = null
+        editor.close()
         initJob.cancel()
         microphoneSwitchErrorJob?.cancel()
-        if (wasFinished) recognizerView.value?.closeCompleted()
-        else recognizerView.value?.cancel()
+        if (!wasFinished) recognizerView.value?.cancel()
         state.modelManager.cancelAll(preserveFastResidency = wasFinished)
         return CloseResult.Default
     }
 
-    private val wasFinished: Boolean get() = resultDelivery.isCompleted
     private var cancelPlayed = false
     override fun cancelled() {
-        resultDelivery.invalidate()
-        // Delivered segments are already committed editable text; only pending
-        // speech is discarded. Never revoke the user's subsequent edits.
-        segmentDelivery.cancel()
+        resultDelivery?.invalidate()
         manager.getLifecycleScope().launch(Dispatchers.Main) {
             if (!wasFinished) {
                 if (shouldPlaySounds && !cancelPlayed) {
                     state.soundPlayer?.playCancelSound()
                     cancelPlayed = true
                 }
-                inputTransaction?.cancel()
+                editor.close()
             }
         }
     }
@@ -411,16 +459,15 @@ private class VoiceInputActionWindow(
         }
     }
 
-    override fun finished(result: String) = resultDelivery.deliver(result)
+    override fun finished(result: String) {
+        if (closed) return
+        if (editor.isFocused()) resultDelivery?.deliver(result) else manager.closeActionWindow()
+    }
 
-    override fun partialResult(result: String) = resultDelivery.partialResult(result)
+    override fun partialResult(result: String) = Unit
 
     override fun recordingPreview(text: String) {
-        // Shared layer publishes only completed segments, and only with the
-        // opt-in plus recognizer capability. Each transcript is cumulative;
-        // SegmentDelivery writes the new part once at the current cursor.
-        if (!segmentPreview) return
-        segmentDelivery.preview(text)
+        resultDelivery?.preview(text)
     }
 
     override fun requestPermission(onGranted: () -> Unit, onRejected: () -> Unit): Boolean {
@@ -435,6 +482,7 @@ private class VoiceInputActionWindow(
 @Composable
 private fun VoiceToolbarRow(
     onCancel: () -> Unit,
+    cancelLabel: Int = R.string.voice_toolbar_cancel,
     content: @Composable RowScope.() -> Unit
 ) {
     Column(Modifier.fillMaxWidth().height(ActionBarHeight)) {
@@ -447,7 +495,7 @@ private fun VoiceToolbarRow(
             IconButton(onClick = onCancel) {
                 Icon(
                     painterResource(R.drawable.close),
-                    contentDescription = stringResource(R.string.voice_toolbar_cancel),
+                    contentDescription = stringResource(cancelLabel),
                     tint = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -515,8 +563,8 @@ private fun VoiceWaveform(level: Float, transcribing: Boolean, modifier: Modifie
 
 /** The first mic tap opens the same picker used by Voice Input settings. */
 private class VoiceInputFirstRunWindow(
-    private val manager: KeyboardManagerForAction,
-) : VoiceInputToolbarWindow() {
+    private val manager: KeyboardManagerForAction, editor: VoiceEditor
+) : VoiceInputToolbarWindow(editor) {
     @Composable
     override fun windowName() = stringResource(R.string.action_voice_input_title)
 
@@ -535,10 +583,12 @@ private class VoiceInputFirstRunWindow(
     }
 }
 
-private class VoiceInputNoModelWindow(
-    private val context: android.content.Context,
-    private val onCancel: () -> Unit
-) : VoiceInputToolbarWindow() {
+private class VoiceInputMessageWindow(
+    editor: VoiceEditor,
+    private val onCancel: () -> Unit,
+    private val message: Int,
+    private val action: (() -> Unit)? = null
+) : VoiceInputToolbarWindow(editor) {
     @Composable
     override fun windowName() = stringResource(R.string.action_voice_input_title)
 
@@ -546,9 +596,7 @@ private class VoiceInputNoModelWindow(
     override fun Toolbar() {
         VoiceToolbarRow(onCancel) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                ToolbarMessage(R.string.voice_toolbar_model_error) {
-                    SettingsActivity.openToNavDest(context, "modelPicker")
-                }
+                ToolbarMessage(message, action)
             }
         }
     }
@@ -563,16 +611,22 @@ val VoiceInputAction = Action(icon = R.drawable.mic_fill,
         val locales = manager.getActiveLocales()
         val context = manager.getContext()
 
-        if (ModelSelection.needsFirstRun(context, locales.firstOrNull() ?: java.util.Locale.ROOT)) {
-            VoiceInputFirstRunWindow(manager)
+        val editor = manager.openVoiceEditor()
+        if (!editor.isFocused()) {
+            VoiceInputMessageWindow(editor, manager::closeActionWindow, R.string.voice_editor_unavailable)
+        } else if (ModelSelection.needsFirstRun(context, locales.firstOrNull() ?: java.util.Locale.ROOT)) {
+            VoiceInputFirstRunWindow(manager, editor)
         } else {
-            val model = ModelSelection.resolveModel(context, locales, ModelSelection.effectiveEngine(context))
+            val engine = ModelSelection.effectiveEngine(context)
+            val model = ModelSelection.resolveModel(context, locales, engine)
             if(model == null) {
-                VoiceInputNoModelWindow(context, manager::closeActionWindow)
+                VoiceInputMessageWindow(editor, manager::closeActionWindow, R.string.voice_toolbar_model_error) {
+                    SettingsActivity.openToNavDest(context, "modelPicker")
+                }
             } else {
                 VoiceInputActionWindow(
                     manager = manager, state = persistentState as VoiceInputPersistentState,
-                    locales = locales, model = model
+                    locales = locales, model = model, engine = engine, editor = editor
                 )
             }
         }

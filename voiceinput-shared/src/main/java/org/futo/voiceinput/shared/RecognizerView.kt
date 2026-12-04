@@ -285,6 +285,9 @@ class RecognizerView(
         )
     )
 
+    val supportsSegmentPreview: Boolean
+        get() = recognizer.supportsSegmentPreview
+
     /** Fresh-window init shares ModelManager.fastResident: callers pass
      * preserve=true so startup never retires the verified token (true
      * cancellation keeps the invalidating default). */

@@ -283,8 +283,8 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
         return latinIME.imeManager.createInputTransaction(onTyping)
     }
 
-    override fun createSegmentInputTransaction(): ActionInputTransaction {
-        return latinIME.imeManager.createSegmentInputTransaction()
+    override fun openVoiceEditor(): VoiceEditor {
+        return latinIME.imeManager.openVoiceEditor()
     }
 
     override fun typeText(v: String) {
@@ -657,7 +657,6 @@ class UixManager(private val latinIME: LatinIME) {
     private var heldVoiceWindow: VoiceInputToolbarWindow? = null
     private var heldVoicePointer: PointerId? = null
     private var voiceUsesExpandableSuggestions = false
-    private var voiceEditorConnection: InputConnection? = null
 
     private var measuredTouchableHeight = 0
     val touchableHeight: Int
@@ -684,6 +683,7 @@ class UixManager(private val latinIME: LatinIME) {
 
     /// public function to skip action override for voice input
     fun activateInternalVoiceIME() {
+        if (currWindowActionWindow.value != null) closeActionWindow()
         onActionActivatedInternal(VoiceInputAction, skipOverride = true)
     }
 
@@ -797,7 +797,6 @@ class UixManager(private val latinIME: LatinIME) {
 
         if (currWindowActionWindow.value is VoiceInputToolbarWindow) {
             voiceUsesExpandableSuggestions = usesExpandableSuggestions()
-            voiceEditorConnection = latinIME.currentInputConnection
         }
         mainKeyboardHidden.value = currWindowActionWindow.value?.onlyShowAboveKeyboard == false
 
@@ -825,7 +824,6 @@ class UixManager(private val latinIME: LatinIME) {
 
         heldVoiceWindow = null
         heldVoicePointer = null
-        voiceEditorConnection = null
         currWindowAction.value = null
         currWindowActionWindow.value = null
 
@@ -1673,17 +1671,8 @@ class UixManager(private val latinIME: LatinIME) {
     private val quickClipState: MutableState<QuickClipState?> = mutableStateOf(null)
     fun dismissQuickClips() { quickClipState.value = null }
     fun inputStarted(editorInfo: EditorInfo?, restarting: Boolean) {
-        if (currWindowActionWindow.value is VoiceInputToolbarWindow) {
-            val previous = this.editorInfo
-            val sameEditor = restarting && voiceEditorConnection != null &&
-                voiceEditorConnection === latinIME.currentInputConnection &&
-                previous != null && editorInfo != null &&
-                previous.packageName == editorInfo.packageName &&
-                previous.fieldId == editorInfo.fieldId &&
-                previous.fieldName == editorInfo.fieldName &&
-                previous.inputType == editorInfo.inputType
-            if (!sameEditor) closeActionWindow()
-        }
+        val voice = currWindowActionWindow.value as? VoiceInputToolbarWindow
+        if (voice != null && (!restarting || !voice.isEditorFocused())) closeActionWindow()
         try {
             checkIfDictInstalled()
         } catch(e: Exception) {
@@ -1705,6 +1694,10 @@ class UixManager(private val latinIME: LatinIME) {
 
         quickClipState.value = QuickClip.getCurrentState(latinIME)
         floatingPreeditEditing.value = false
+    }
+
+    fun onScreenOff() {
+        if (currWindowActionWindow.value is VoiceInputToolbarWindow) closeActionWindow()
     }
 
     fun onInputFinishing() {

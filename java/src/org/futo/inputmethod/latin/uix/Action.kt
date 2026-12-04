@@ -40,15 +40,12 @@ interface ActionInputTransaction {
     fun updatePartial(text: String)
     fun commit(text: String)
     fun cancel()
+}
 
-    /** Write one completed segment without ending the dictation transaction. */
-    fun commitSegment(text: String): Boolean = false
-
-    /** End the transaction after the final segment, without another editor write. */
-    fun finishSegments() {}
-
-    /** Whether this transaction still owns the originally focused editor. */
-    fun isFocused(): Boolean = true
+interface VoiceEditor {
+    fun isFocused(): Boolean
+    fun insert(text: String): Boolean
+    fun close()
 }
 
 data class DialogRequestItem(
@@ -67,8 +64,8 @@ interface KeyboardManagerForAction {
 
     fun createInputTransaction(onTyping: (() -> Unit)? = null): ActionInputTransaction
 
-    /** Keeps typing live while completed segments are delivered one by one. */
-    fun createSegmentInputTransaction(): ActionInputTransaction
+    /** Binds dictation to the focused editor while keeping normal typing available. */
+    fun openVoiceEditor(): VoiceEditor
 
     fun typeText(v: String)
     fun typeTextSurroundedByWhitespace(v: String)

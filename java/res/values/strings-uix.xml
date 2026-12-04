@@ -716,4 +716,10 @@ Default is %1$s</string>
     <string name="personal_dictionary_delete_additional_file">Delete extra dictionary file?</string>
     <!-- %1$s will be replaced with the custom dictionary name -->
     <string name="personal_dictionary_delete_additional_file_text">%1$s will be deleted</string>
+    <string name="voice_history_save_failed">Text inserted. Couldn’t save to history.</string>
+    <string name="voice_delivery_incomplete">Incomplete insertion</string>
+    <string name="voice_open_history">Open transcript history</string>
+    <string name="voice_recovery_dismiss">Dismiss</string>
+    <string name="voice_editor_unavailable">Dictation unavailable in this field</string>
+    <string name="voice_recovery_needed">Insertion incomplete. History couldn’t be saved. Copy your transcript before leaving this field.</string>
 </resources>

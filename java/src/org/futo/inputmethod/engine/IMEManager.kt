@@ -1,5 +1,7 @@
 package org.futo.inputmethod.engine
 
+import android.text.InputType
+import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,15 +22,21 @@ import org.futo.inputmethod.engine.general.ChineseIME
 import org.futo.inputmethod.engine.general.JapaneseIME
 import org.futo.inputmethod.event.Event
 import org.futo.inputmethod.latin.LatinIME
+import org.futo.inputmethod.latin.common.Constants
 import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.settings.SettingsValues
 import org.futo.inputmethod.latin.uix.ActionInputTransaction
+import org.futo.inputmethod.latin.uix.VoiceEditor
 import org.futo.inputmethod.latin.uix.SettingsKey
 import org.futo.inputmethod.latin.uix.actions.throwIfDebug
 import org.futo.inputmethod.latin.uix.dataStore
 import org.futo.inputmethod.latin.uix.deferSetSetting
 import org.futo.inputmethod.latin.uix.getSetting
+import org.futo.inputmethod.latin.uix.isDeviceLocked
 import org.futo.inputmethod.latin.uix.isDirectBootUnlocked
+import org.futo.inputmethod.latin.uix.utils.ModelOutputSanitizer
+import org.futo.inputmethod.latin.uix.utils.TextContext
+import org.futo.inputmethod.latin.utils.InputTypeUtils
 import org.futo.inputmethod.v2keyboard.KeyboardLayoutSetV2
 
 enum class IMEMessage {
@@ -129,6 +137,7 @@ class IMEManager(
     }
 
     private var inInput = false
+    private var inputViewGeneration = 0L
     fun onStartInput() {
         val ime = getActiveIME(settings.current)
         inInput = true
@@ -137,6 +146,7 @@ class IMEManager(
     }
 
     fun onFinishInput() {
+        inputViewGeneration++
         val ime = getActiveIME(settings.current)
         inInput = false
         ime.onFinishInput()
@@ -167,8 +177,7 @@ class IMEManager(
 
     private var currentActionInputTransactionIME: ActionInputTransactionIME? = null
     fun createInputTransaction(
-        onTyping: (() -> Unit)? = null,
-        segmentMode: Boolean = false
+        onTyping: (() -> Unit)? = null
     ): ActionInputTransaction {
         if(currentActionInputTransactionIME != null) {
             throwIfDebug(IllegalStateException("Cannot create an input transaction while one is already active."))
@@ -179,7 +188,7 @@ class IMEManager(
         }
 
         val existingIme = getActiveIME(settings.current)
-        val ime = ActionInputTransactionIME(helper, onTyping, segmentMode)
+        val ime = ActionInputTransactionIME(helper, onTyping)
         currentActionInputTransactionIME = ime
 
         var selectionUpdated = false
@@ -210,24 +219,63 @@ class IMEManager(
         return ime
     }
 
-    fun createSegmentInputTransaction(): ActionInputTransaction {
-        val editor = ActionInputTransactionIME(helper, segmentMode = true)
-        return object : ActionInputTransaction by editor {
+    fun openVoiceEditor(): VoiceEditor {
+        val connection = helper.getCurrentInputConnection()
+        val editorInfo = helper.getCurrentEditorInfo()
+        val generation = inputViewGeneration
+        val packageName = editorInfo?.packageName
+        val fieldId = editorInfo?.fieldId
+        val fieldName = editorInfo?.fieldName
+        val inputType = editorInfo?.inputType ?: InputType.TYPE_NULL
+        val writable = inInput && when (inputType and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_NUMBER,
+            InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME ->
+                !InputTypeUtils.isPasswordInputType(inputType) &&
+                    !InputTypeUtils.isVisiblePasswordInputType(inputType)
+            else -> false
+        }
+
+        return object : VoiceEditor {
             private var closed = false
 
-            override fun isFocused(): Boolean = !closed && inInput && editor.isFocused()
-
-            override fun commitSegment(text: String): Boolean {
-                if (!isFocused() || currentActionInputTransactionIME != null) return false
-                // Borrow the editor only for this synchronous write so the regular IME
-                // keeps its selection, gestures and typing between segments.
-                val transaction = createInputTransaction(segmentMode = true)
-                return try { transaction.commitSegment(text) }
-                finally { transaction.finishSegments() }
+            override fun isFocused(): Boolean {
+                if (closed || !inInput || generation != inputViewGeneration || !writable ||
+                    connection == null || helper.getCurrentInputConnection() !== connection ||
+                    helper.context.isDeviceLocked) return false
+                val currentEditor = helper.getCurrentEditorInfo() ?: return false
+                return currentEditor.packageName == packageName && currentEditor.fieldId == fieldId &&
+                    currentEditor.fieldName == fieldName && currentEditor.inputType == inputType
             }
 
-            override fun cancel() { closed = true }
-            override fun finishSegments() { closed = true }
+            private fun readContext(connection: InputConnection) = TextContext(
+                connection.getTextBeforeCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0),
+                connection.getTextAfterCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0)
+            )
+
+            override fun insert(text: String): Boolean {
+                if (connection == null || !isFocused() || currentActionInputTransactionIME != null) return false
+                if (text.isBlank()) return true
+                // Finish regular keyboard composition for this synchronous edit, then restore typing.
+                return try {
+                    helper.requestCursorUpdate()
+                    if (!isFocused()) return false
+                    val transaction = createInputTransaction()
+                    try {
+                        if (!isFocused()) return false
+                        val formatted = ModelOutputSanitizer.sanitize(text, readContext(connection))
+                        if (formatted.isBlank()) return true
+                        // A buffering wrapper can report success before the editor receives the write.
+                        isFocused() && connection.commitText(formatted, 1)
+                    } finally {
+                        transaction.cancel()
+                    }
+                } catch (_: RuntimeException) {
+                    // Remote reads during transaction creation can fail before commitText runs.
+                    false
+                }
+            }
+
+            override fun close() { closed = true }
         }
     }
 

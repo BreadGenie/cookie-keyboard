@@ -14,14 +14,11 @@ import org.futo.inputmethod.latin.common.InputPointers
 import org.futo.inputmethod.latin.uix.ActionInputTransaction
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.utils.TextContext
-import org.futo.inputmethod.latin.uix.utils.ModelOutputSanitizer
 import org.futo.inputmethod.v2keyboard.KeyboardLayoutSetV2
 
 class ActionInputTransactionIME(
     val helper: IMEHelper,
-    private val onTyping: (() -> Unit)? = null,
-    /** Segment preview keeps the mic open while the user types normally. */
-    private val segmentMode: Boolean = false
+    private val onTyping: (() -> Unit)? = null
 ) : IMEInterface, ActionInputTransaction {
     private val originalConnection = helper.getCurrentInputConnection()
     private var selectionStart = -1
@@ -155,32 +152,4 @@ class ActionInputTransactionIME(
     override fun cancel() = textTransaction.cancel()
     fun ensureFinished() = textTransaction.invalidate()
 
-    override fun isFocused(): Boolean =
-        originalConnection != null && helper.getCurrentInputConnection() === originalConnection
-
-    private fun canWriteSegment(): Boolean {
-        if (!segmentMode || !useComposingMode || !isFocused()) return false
-        val variation = (helper.getCurrentEditorInfo()?.inputType ?: 0) and InputType.TYPE_MASK_VARIATION
-        return variation != InputType.TYPE_TEXT_VARIATION_PASSWORD &&
-            variation != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD &&
-            variation != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-    }
-
-    override fun commitSegment(text: String): Boolean {
-        if (!canWriteSegment()) return false
-        helper.requestCursorUpdate()
-        val context = TextContext(
-            originalConnection?.getTextBeforeCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0),
-            originalConnection?.getTextAfterCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0)
-        )
-        val formatted = ModelOutputSanitizer.sanitize(text, context)
-        if (formatted.isBlank()) return true
-        val written = ic?.commitText(formatted, 1) == true
-        (ic as? InputConnectionInternalComposingWrapper)?.send()
-        return written
-    }
-
-    override fun finishSegments() {
-        if (segmentMode) helper.endInputTransaction(this)
-    }
 }

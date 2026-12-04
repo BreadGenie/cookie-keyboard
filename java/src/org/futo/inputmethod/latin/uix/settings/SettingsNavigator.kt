@@ -166,6 +166,9 @@ fun SettingsNavigator(
             composable("search") { SearchScreen(navController) }
             composable("parakeetModel") { org.futo.inputmethod.latin.uix.settings.pages.ParakeetModelScreen(navController) }
             composable("modelPicker") { org.futo.inputmethod.latin.uix.settings.pages.ModelPickerScreen(navController) }
+            composable("voiceTranscriptHistory") {
+                org.futo.inputmethod.latin.uix.settings.pages.VoiceTranscriptHistoryScreen(navController)
+            }
             composable("modelPickerSetup") {
                 org.futo.inputmethod.latin.uix.settings.pages.ModelPickerScreen(navController, setup = true)
             }

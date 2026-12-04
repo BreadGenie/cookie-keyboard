@@ -119,14 +119,6 @@ val HideKeyboardWhenHardKeyboardConnected = SettingsKey(
     false
 )
 
-private class UnlockedBroadcastReceiver(val onDeviceUnlocked: () -> Unit) : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_USER_UNLOCKED) {
-            onDeviceUnlocked()
-        }
-    }
-}
-
 open class InputMethodServiceCompose : InputMethodService(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private lateinit var mLifecycleRegistry: LifecycleRegistry
     private lateinit var mViewModelStore: ViewModelStore
@@ -378,7 +370,14 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         jobs.clear()
     }
 
-    private var unlockReceiver = UnlockedBroadcastReceiver { onDeviceUnlocked() }
+    private val deviceStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_USER_UNLOCKED -> onDeviceUnlocked()
+                Intent.ACTION_SCREEN_OFF -> uixManager.onScreenOff()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -394,7 +393,8 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         DataStoreHelper.init(this)
 
         val filter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
-        registerReceiver(unlockReceiver, filter)
+        filter.addAction(Intent.ACTION_SCREEN_OFF)
+        registerReceiver(deviceStateReceiver, filter)
 
         Subtypes.addDefaultSubtypesIfNecessary(this)
 
@@ -511,7 +511,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     private var destroying = false
     override fun onDestroy() {
         destroying = true
-        unregisterReceiver(unlockReceiver)
+        unregisterReceiver(deviceStateReceiver)
         stopJobs()
         viewModelStore.clear()
         uixManager.onDestroy()

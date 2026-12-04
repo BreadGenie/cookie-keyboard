@@ -176,6 +176,13 @@ val VoiceInputMenu = UserSettingsMenu(
     title = R.string.voice_input_settings_title,
     navPath = "voiceInput", registerNavPath = true,
     settings = listOf(
+        userSettingNavigationItem(
+            title = R.string.voice_transcript_history_title,
+            subtitle = R.string.voice_transcript_history_subtitle,
+            style = NavigationItemStyle.Misc,
+            navigateTo = "voiceTranscriptHistory"
+        ),
+
         userSettingDecorationOnly { SettingsSection(stringResource(R.string.voice_settings_section_provider)) },
 
         UserSetting(
