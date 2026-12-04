@@ -11,13 +11,18 @@ interface AudioRecognizerListener {
     fun finished(result: String)
     fun languageDetected(language: Language)
     fun partialResult(result: String)
+    /** Cumulative transcript after completed segments, only with segment preview and capability. */
+    fun recordingPreview(text: String) {}
     fun decodingStatus(status: InferenceState)
     fun modelLoadingFailed()
+    fun microphoneFailed() = modelLoadingFailed()
 
     fun loading()
     fun needPermission(onResult: (Boolean) -> Unit)
 
     fun recordingStarted(device: MicrophoneDeviceState)
+    fun microphoneChanged(device: MicrophoneDeviceState) {}
+    fun microphoneSwitchFailed() {}
     fun updateMagnitude(magnitude: Float, state: MagnitudeState)
 
     fun processing()

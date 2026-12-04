@@ -58,6 +58,23 @@ class SherpaIncrementalTest {
         repeat(6000) { silence.feed(FloatArray(1600)) }
         assertEquals("", silence.finish())
     }
+    @Test fun showsClosedSpeechDuringRecordingAndIncludesUnfinishedTailOnStop() {
+        var frame = 0
+        var windows = 0
+        val decoder = SherpaIncremental(
+            { if (frame++ in 16..31) 0f else 0.9f },
+            { _, _ ->
+                val word = if (windows++ == 0) "first" else "second"
+                SherpaTokens(arrayOf("▁" + word), floatArrayOf(0f))
+            }
+        )
+
+        assertNull(decoder.feed(FloatArray(16 * 512)))
+        assertEquals("first", decoder.feed(FloatArray(16 * 512)))
+        assertNull(decoder.feed(FloatArray(12 * 512)))
+        assertEquals("first second", decoder.finish())
+    }
+
     @Test fun queueBoundsIncludeInflightAndNeverSilentlyDrop() = runBlocking {
         val queue = SherpaFeedQueue(8)
         val source = FloatArray(4) { 0.5f }

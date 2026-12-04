@@ -34,6 +34,23 @@ class VoiceDraftSafetyTest {
         fun drain() { while (queue.isNotEmpty()) queue.removeFirst()() }
     }
 
+    @Test fun cancelledLivePreviewIsRemovedWithoutCommittingIt() {
+        val operations = mutableListOf<String>()
+        val transaction = ActionTextTransaction(
+            prepare = {},
+            writePartial = { operations.add("preview ${it}") },
+            writeFinal = { operations.add("commit ${it}") },
+            finish = { operations.add("finish") },
+            discardPartial = { operations.add("discard") }
+        )
+
+        transaction.updatePartial("words")
+        transaction.cancel()
+        transaction.commit("late final")
+
+        assertEquals(listOf("preview words", "discard", "finish"), operations)
+    }
+
     @Test fun recognitionPartialsLeaveDraftUntouchedUntilFinalResult() {
         val editor = Editor()
         editor.voice.partialResult("unfinished")

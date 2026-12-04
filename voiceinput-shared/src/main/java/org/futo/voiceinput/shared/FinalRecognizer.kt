@@ -27,10 +27,10 @@ interface FinalRecognizer {
     fun cancel(preserveFastResidency: Boolean = false)
 }
 
-/** Optional final-only streaming. feed must copy or consume before returning. */
+/** Optional incremental decoding with preview updates and one final result. Feed must copy or consume before returning. */
 interface StreamingFinalRecognizer : FinalRecognizer {
     /** Prepare a fresh capture queue after a previous reset or completed session. */
-    fun beginRecording()
+    fun beginRecording(onPreview: (String) -> Unit)
     fun feed(samples: FloatArray)
     suspend fun finish(callback: ModelInferenceCallback): String
 }

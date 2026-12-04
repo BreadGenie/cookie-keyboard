@@ -597,10 +597,14 @@
     <string name="voice_input_settings_long_form_subtitle">If disabled, voice input will auto-stop after 30 seconds.</string>
     <string name="voice_input_settings_autostop_vad">Auto-stop on silence</string>
     <string name="voice_input_settings_autostop_vad_subtitle">Automatically stop when silence is detected. You may need to manually stop regardless if there\'s too much background noise.</string>
+    <string name="voice_input_settings_stop_on_silence">Stop on silence</string>
+    <string name="voice_input_settings_stop_on_silence_subtitle">After 15 continuous seconds of silence, finalize and insert the transcript. Applies only when you tap the mic to start; holding the mic always stops on release.</string>
+    <string name="voice_input_settings_segment_preview">Insert text sentence by sentence</string>
+    <string name="voice_input_settings_segment_preview_subtitle">With supported models, each pause adds editable text at the cursor while the mic stays on.</string>
     <string name="voice_input_settings_animate_bubble">Animations</string>
     <string name="voice_input_settings_animate_bubble_subtitle">Display a bubble that reacts to speech</string>
     <string name="voice_input_settings_change_models">Models</string>
-    <string name="voice_input_settings_change_models_subtitle">To change the models, visit Languages &amp; Models menu</string>
+    <string name="voice_input_settings_change_models_subtitle">Download, select, update, and delete voice models</string>
 
     <!-- Prediction menu -->
     <string name="prediction_settings_title">Text Prediction</string>

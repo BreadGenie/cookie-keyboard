@@ -165,6 +165,10 @@ fun SettingsNavigator(
             composable("home") { HomeScreen(navController) }
             composable("search") { SearchScreen(navController) }
             composable("parakeetModel") { org.futo.inputmethod.latin.uix.settings.pages.ParakeetModelScreen(navController) }
+            composable("modelPicker") { org.futo.inputmethod.latin.uix.settings.pages.ModelPickerScreen(navController) }
+            composable("modelPickerSetup") {
+                org.futo.inputmethod.latin.uix.settings.pages.ModelPickerScreen(navController, setup = true)
+            }
             composable("languages") { LanguagesScreen(navController) }
             composable("addLanguage") { SelectLanguageScreen(navController) }
             composable("pdict") {

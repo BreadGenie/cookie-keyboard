@@ -82,7 +82,10 @@ class SherpaHotwordsTest {
         val engine = object : SherpaStreamingEngine {
             override fun setHotwords(hotwords: String) { active = hotwords }
             override fun begin() = Unit
-            override fun feed(samples: FloatArray) { observed.add(active) }
+            override fun feed(samples: FloatArray): String? {
+                observed.add(active)
+                return null
+            }
             override fun finish(): String { observed.add(active); return "final" }
             override fun decode(samples: FloatArray): String = error("batch route")
             override fun close() = Unit

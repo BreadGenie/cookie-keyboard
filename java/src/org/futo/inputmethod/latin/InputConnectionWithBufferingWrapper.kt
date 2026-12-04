@@ -22,7 +22,7 @@ interface IBufferedInputConnection {
  * send() is called), so send() should be called at the end to ensure consistent state. A workaround
  * is offered for getText[Before/After]Cursor
  */
-class InputConnectionWithBufferingWrapper(target: InputConnection) : InputConnectionWrapper(target, true), IBufferedInputConnection {
+class InputConnectionWithBufferingWrapper(target: InputConnection, private val logText: Boolean = true) : InputConnectionWrapper(target, true), IBufferedInputConnection {
     sealed class InputCommand {
         data class Commit(val text: String) : InputCommand()
         data class Delete(val before: Int, val after: Int) : InputCommand()
@@ -132,7 +132,7 @@ class InputConnectionWithBufferingWrapper(target: InputConnection) : InputConnec
         newCursorPosition: Int,
         textAttribute: TextAttribute?
     ): Boolean {
-        if(BuildConfig.DEBUG) Log.d("BufferedInputConnection", "commit (" + text + ")")
+        if(BuildConfig.DEBUG && logText) Log.d("BufferedInputConnection", "commit (" + text + ")")
         assert(newCursorPosition == 1)
         commandQueue.add(InputCommand.Commit(text.toString()))
         return true
@@ -141,7 +141,7 @@ class InputConnectionWithBufferingWrapper(target: InputConnection) : InputConnec
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         assert(newCursorPosition == 1)
         if(text == null) return true
-        if(BuildConfig.DEBUG) Log.d("BufferedInputConnection", "commit (" + text + ")")
+        if(BuildConfig.DEBUG && logText) Log.d("BufferedInputConnection", "commit (" + text + ")")
         commandQueue.add(InputCommand.Commit(text.toString()))
         return true
     }
@@ -201,7 +201,7 @@ class InputConnectionWithBufferingWrapper(target: InputConnection) : InputConnec
 
     override fun send() {
         val mergedList = merge(commandQueue)
-        if(BuildConfig.DEBUG) Log.d("BufferedInputConnection", "Command queue: $commandQueue, merged: $mergedList")
+        if(BuildConfig.DEBUG && logText) Log.d("BufferedInputConnection", "Command queue: $commandQueue, merged: $mergedList")
         commandQueue.clear()
 
         if(alternativeApply(mergedList)) return

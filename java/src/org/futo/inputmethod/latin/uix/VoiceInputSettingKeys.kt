@@ -44,9 +44,20 @@ val AUDIO_FOCUS = SettingsKey(
     default = true
 )
 
+// Opt-in: stop tap-to-toggle dictation after 15 continuous seconds of silence.
+// Kept under the existing preference key so saved user choices carry over; new
+// installs and upgrades default to off (hold-to-talk always ends on release).
 val USE_VAD_AUTOSTOP = SettingsKey(
     key = booleanPreferencesKey("use_vad_autostop"),
-    default = true
+    default = false
+)
+
+// Opt-in segment preview. Key and default live in voiceinput-shared so the host
+// and the recognizer agree on one off-by-default setting. Availability depends
+// on the recognizer's segment capability, not on a model family.
+val SEGMENT_PREVIEW = SettingsKey(
+    key = booleanPreferencesKey(org.futo.voiceinput.shared.SegmentPreviewSetting.KEY),
+    default = org.futo.voiceinput.shared.SegmentPreviewSetting.DEFAULT_ENABLED
 )
 
 val ENGLISH_MODEL_INDEX = SettingsKey(
@@ -69,10 +80,6 @@ val USE_PERSONAL_DICT = SettingsKey(
     default = true
 )
 
-val ANIMATE_BUBBLE = SettingsKey(
-    key = booleanPreferencesKey("animate_bubble"),
-    default = true
-)
 // Preview opt-in. Stock FUTO remains the default after install and upgrade.
 val EXPERIMENTAL_OPENCL = SettingsKey(
     key = booleanPreferencesKey("experimental_opencl_preview"),
@@ -89,5 +96,17 @@ val EXPERIMENTAL_OPENCL_FAST = SettingsKey(
 // Stable engine identifiers; missing preferences resolve from verified Parakeet readiness. Cohere stays hidden.
 val VOICE_INPUT_ENGINE = SettingsKey(
     key = androidx.datastore.preferences.core.stringPreferencesKey("voice_input_engine"),
+    default = ""
+)
+
+// Curated model picker selection. Empty keeps the legacy locale-based import and
+// engine resolution; a saved id is honored only while its model is verified ready.
+val VOICE_INPUT_MODEL_ID = SettingsKey(
+    key = androidx.datastore.preferences.core.stringPreferencesKey("voice_input_model_id"),
+    default = ""
+)
+
+val VOICE_INPUT_MODEL_FILE = SettingsKey(
+    key = androidx.datastore.preferences.core.stringPreferencesKey("voice_input_model_file"),
     default = ""
 )

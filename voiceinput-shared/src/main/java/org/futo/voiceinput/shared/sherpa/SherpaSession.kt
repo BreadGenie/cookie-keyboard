@@ -18,10 +18,14 @@ internal class SherpaSession(val generation: Long) {
         check(state != State.INVALID && g == generation && seq == pending && seq == sequence)
         check(state in listOf(State.LOADING, State.FEEDING, State.DECODING))
         val final = state == State.DECODING
-        check(if(final) text != null && text.length <= MAX_TEXT else text == null)
+        check(when (state) {
+            State.LOADING -> text == null
+            State.FEEDING -> text == null || text.isNotBlank() && text.length <= MAX_TEXT
+            else -> text != null && text.length <= MAX_TEXT
+        })
         sequence++; pending = -1
         state = if(final) State.DONE else State.READY
-        return if(final) text else null
+        return text
     }
     @Synchronized fun invalidate() { state = State.INVALID; pending = -1 }
     companion object {

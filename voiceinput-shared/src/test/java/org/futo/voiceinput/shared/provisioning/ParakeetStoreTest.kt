@@ -74,6 +74,19 @@ class ParakeetStoreTest {
         assertEquals(RecognitionEngine.Whisper, RecognitionEngine.fromPreference(null))
         assertEquals(RecognitionEngine.Parakeet, RecognitionEngine.fromPreference("parakeet"))
     }
+    @Test fun updateRequiresACompletePreviouslyReleasedInstall() = fixture { root, store ->
+        val catalogPins = pins.map { CatalogArtifact(it.name, it.url, it.bytes, it.sha256) }
+        val first = ModelCatalog.recommended.copy(artifacts = catalogPins, vocabulary = null)
+        val latest = first.copy(artifacts = catalogPins.dropLast(1) + catalogPins.last().copy(sha256 = "0".repeat(64)))
+        val history = listOf(first)
+        assertEquals(ModelInstallState.Missing, latest.installation(root, history))
+        store.importFiles(sources(contents))
+        assertEquals(ModelInstallState.Current, first.installation(root))
+        assertEquals(ModelInstallState.UpdateAvailable, latest.installation(root, history))
+        File(store.directory, pins.last().name).delete()
+        assertEquals(ModelInstallState.Missing, latest.installation(root, history))
+    }
+
     @Test fun pinnedSizesAndManifestIdentity() = fixture { _, store ->
         assertEquals(661932380L, ParakeetStore(File("unused")).totalBytes)
         store.importFiles(sources(contents)); File(store.directory, "ready").writeText("old")

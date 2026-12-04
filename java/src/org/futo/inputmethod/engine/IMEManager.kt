@@ -18,6 +18,7 @@ import org.futo.inputmethod.engine.general.ActionInputTransactionIME
 import org.futo.inputmethod.engine.general.GeneralIME
 import org.futo.inputmethod.engine.general.ChineseIME
 import org.futo.inputmethod.engine.general.JapaneseIME
+import org.futo.inputmethod.event.Event
 import org.futo.inputmethod.latin.LatinIME
 import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.settings.SettingsValues
@@ -165,7 +166,10 @@ class IMEManager(
     }
 
     private var currentActionInputTransactionIME: ActionInputTransactionIME? = null
-    fun createInputTransaction(): ActionInputTransaction {
+    fun createInputTransaction(
+        onTyping: (() -> Unit)? = null,
+        segmentMode: Boolean = false
+    ): ActionInputTransaction {
         if(currentActionInputTransactionIME != null) {
             throwIfDebug(IllegalStateException("Cannot create an input transaction while one is already active."))
             endInputTransaction(currentActionInputTransactionIME!!)
@@ -175,7 +179,7 @@ class IMEManager(
         }
 
         val existingIme = getActiveIME(settings.current)
-        val ime = ActionInputTransactionIME(helper)
+        val ime = ActionInputTransactionIME(helper, onTyping, segmentMode)
         currentActionInputTransactionIME = ime
 
         var selectionUpdated = false
@@ -204,6 +208,27 @@ class IMEManager(
         existingIme.onFinishInput()
 
         return ime
+    }
+
+    fun createSegmentInputTransaction(): ActionInputTransaction {
+        val editor = ActionInputTransactionIME(helper, segmentMode = true)
+        return object : ActionInputTransaction by editor {
+            private var closed = false
+
+            override fun isFocused(): Boolean = !closed && inInput && editor.isFocused()
+
+            override fun commitSegment(text: String): Boolean {
+                if (!isFocused() || currentActionInputTransactionIME != null) return false
+                // Borrow the editor only for this synchronous write so the regular IME
+                // keeps its selection, gestures and typing between segments.
+                val transaction = createInputTransaction(segmentMode = true)
+                return try { transaction.commitSegment(text) }
+                finally { transaction.finishSegments() }
+            }
+
+            override fun cancel() { closed = true }
+            override fun finishSegments() { closed = true }
+        }
     }
 
     private fun startIme(ime: IMEInterface) {

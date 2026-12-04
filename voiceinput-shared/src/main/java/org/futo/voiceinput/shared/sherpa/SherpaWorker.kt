@@ -34,9 +34,12 @@ internal class SherpaWorker(private val factory: (String, String) -> SherpaEngin
                     val chunk = checkNotNull(pcm)
                     check(chunk.all { it.isFinite() && it in -1f..1f })
                     val streaming = engine as? SherpaStreamingEngine
-                    if(streaming != null) try { streaming.feed(chunk) } finally { chunk.fill(0f) }
-                    else { chunks.add(chunk); samples += chunk.size }
-                    null
+                    if (streaming != null) {
+                        try { streaming.feed(chunk) } finally { chunk.fill(0f) }
+                    } else {
+                        chunks.add(chunk); samples += chunk.size
+                        null
+                    }
                 }
                 else -> {
                     val all = FloatArray(samples); var offset = 0

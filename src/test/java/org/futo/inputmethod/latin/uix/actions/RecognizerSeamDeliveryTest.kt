@@ -37,6 +37,20 @@ class RecognizerSeamDeliveryTest {
             org.futo.voiceinput.shared.RecognitionEngine.fromPreference(setting.default, true))
     }
 
+    @Test fun milestoneOneDeliveryDefaultsAreFinalOnlyAndSilenceOptIn() {
+        val segmentPreview = org.futo.inputmethod.latin.uix.SEGMENT_PREVIEW
+        assertEquals(org.futo.voiceinput.shared.SegmentPreviewSetting.KEY, segmentPreview.key.name)
+        assertEquals(org.futo.voiceinput.shared.SegmentPreviewSetting.DEFAULT_ENABLED, segmentPreview.default)
+        assertFalse(segmentPreview.default)
+
+        val stopOnSilence = org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+        assertEquals("use_vad_autostop", stopOnSilence.key.name)
+        assertFalse(stopOnSilence.default)
+
+        assertFalse(org.futo.voiceinput.shared.SilenceStopPolicy.shouldFinalize(
+            stopOnSilence.default, org.futo.voiceinput.shared.DictationTrigger.TapToToggle, 500))
+    }
+
     @Test fun fakeFinalReachesExistingDeliveryExactlyOnce() = runBlocking {
         val delivery = Delivery()
         val engine = FakeEngine { "final" }

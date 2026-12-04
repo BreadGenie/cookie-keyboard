@@ -620,7 +620,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         latinIMELegacy.onStartInput(attribute, restarting)
-        uixManager.inputStarted(attribute)
+        uixManager.inputStarted(attribute, restarting)
         //imeManager.onStartInput() // TODO: Is this call needed or not?
     }
 
@@ -635,16 +635,16 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        uixManager.onInputFinishing()
         super.onFinishInputView(finishingInput)
         latinIMELegacy.onFinishInputView(finishingInput)
-        uixManager.onInputFinishing()
         imeManager.onFinishInput()
     }
 
     override fun onFinishInput() {
+        uixManager.onInputFinishing()
         super.onFinishInput()
         latinIMELegacy.onFinishInput()
-        uixManager.onInputFinishing()
     }
 
     private fun changeInputMethodSubtype(newSubtype: InputMethodSubtype?) {

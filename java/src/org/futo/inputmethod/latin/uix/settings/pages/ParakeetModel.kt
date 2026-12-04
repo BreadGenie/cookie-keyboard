@@ -67,7 +67,7 @@ fun ParakeetModelScreen(navController: NavHostController) {
         })
     }
     val state by ParakeetImportUi.state.collectAsState()
-    val ready = remember(state) { store.isReady() }
+    val ready = remember(state) { org.futo.voiceinput.shared.provisioning.ModelCatalog.parakeetInstalled(context.filesDir) }
     ParakeetModelContent(navController, ready, state, store.totalBytes,
         store.artifacts.map { it.name to it.url },
         onImport = { picker.launch(arrayOf("*/*")) },

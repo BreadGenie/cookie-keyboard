@@ -17,4 +17,41 @@
     <string name="parakeet_tokens_tip">For tokens.txt, long-press the browser link and choose Download link.</string>
     <string name="parakeet_licenses">Licenses in Credits</string>
     <string name="parakeet_personal_dictionary_subtitle">Helps with names and terms</string>
+
+    <!-- Curated model picker -->
+    <string name="model_picker_imports">Imports</string>
+    <string name="model_picker_import_name">Imported model</string>
+    <string name="model_picker_size">%1$d MB</string>
+    <string name="model_picker_download_model">Download %1$s</string>
+    <string name="model_picker_title">Voice models</string>
+    <string name="model_picker_intro">Downloaded models are verified before use and kept private. Dictation works offline once a model is installed.</string>
+    <string name="model_picker_choose">Choose a voice model</string>
+    <string name="model_picker_recommended">Recommended</string>
+    <string name="model_picker_more">Options for %1$s</string>
+    <string name="model_picker_details">Model details</string>
+    <string name="model_picker_installed">Installed</string>
+    <string name="model_picker_not_installed">Not installed</string>
+    <string name="model_picker_active">Active</string>
+    <string name="model_picker_included">Included</string>
+    <string name="model_picker_imported">Imported model (kept)</string>
+    <string name="model_picker_capability_streaming">Streaming</string>
+    <string name="model_picker_download">Download (%1$d MB)</string>
+    <string name="model_picker_update">Update</string>
+    <string name="model_picker_select">Use model</string>
+    <string name="model_picker_delete">Delete</string>
+    <string name="model_picker_cancel">Cancel download</string>
+    <string name="model_picker_retry">Retry</string>
+    <string name="model_picker_progress">%1$d / %2$d MB</string>
+    <string name="model_picker_verifying">Verifying…</string>
+    <string name="model_picker_queued">Preparing download…</string>
+    <string name="model_picker_error">Download failed: %1$s</string>
+    <string name="model_picker_delete_title">Delete model?</string>
+    <string name="model_picker_delete_body">The model files will be removed from this device.</string>
+    <string name="model_picker_choose_replacement">Choose another installed model first</string>
+    <string name="model_picker_last_body">This is the last model. The microphone will open model setup next time.</string>
+    <string name="model_picker_license">License: %1$s</string>
+    <string name="model_picker_first_run_title">Install a voice model?</string>
+    <string name="model_picker_first_run_body">%1$s · %2$d MB. Download now for offline dictation.</string>
+    <string name="model_picker_first_run_download">Download and use</string>
+    <string name="model_picker_first_run_later">Use included model</string>
 </resources>

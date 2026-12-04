@@ -113,11 +113,15 @@ class SherpaWorkerTest {
         try { s.begin(SherpaSession.FEED, 1, SherpaSession.CHUNK + 1); fail() }
         catch(_: IllegalStateException) { }
     }
-    @Test fun streamingFeedDecodesBeforeStopAndStopIsExactlyOnce() {
+    @Test fun streamingFeedReturnsPreviewBeforeStopAndStopIsExactlyOnce() {
         var feeds = 0; var stops = 0; var begins = 0
         val engine = object : SherpaStreamingEngine {
             override fun begin() { begins++ }
-            override fun feed(samples: FloatArray) { feeds++; assertEquals(0.5f, samples[0]) }
+            override fun feed(samples: FloatArray): String? {
+                feeds++
+                assertEquals(0.5f, samples[0])
+                return if (feeds == 1) "preview" else null
+            }
             override fun finish(): String { stops++; return "private final" }
             override fun decode(samples: FloatArray): String = error("batch route")
             override fun close() = Unit
@@ -129,7 +133,9 @@ class SherpaWorkerTest {
             override fun cancel() = Unit
         }
         val w = SherpaWork(1, "parakeet", "/model", { remote }, {})
-        w.load(); w.feed(floatArrayOf(0.5f)); w.feed(floatArrayOf(0.5f))
+        w.load()
+        assertEquals("preview", w.feed(floatArrayOf(0.5f)))
+        assertNull(w.feed(floatArrayOf(0.5f)))
         assertEquals(2, feeds); assertEquals(0, stops)
         assertEquals("private final", w.finish()); fails { w.finish() }
         assertEquals(1, stops); assertEquals(1, begins)
@@ -141,7 +147,9 @@ class SherpaWorkerTest {
             val remote = object : SherpaTransport {
                 override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String): String? {
                     if(op == SherpaSession.FEED) {
-                        if(death) throw SherpaFailure() else work.cancel()
+                        if(death) throw SherpaFailure()
+                        work.cancel()
+                        return "late preview"
                     }
                     if(op == SherpaSession.STOP) { stops++; return "late" }
                     return null

@@ -11,7 +11,7 @@ internal interface SherpaEngine {
 }
 internal interface SherpaStreamingEngine : SherpaEngine {
     fun begin()
-    fun feed(samples: FloatArray)
+    fun feed(samples: FloatArray): String?
     fun finish(): String
 }
 internal object SherpaModels {
@@ -57,7 +57,7 @@ internal object SherpaModels {
                 recording = SherpaIncremental({ checkNotNull(vad).compute(it) },
                     { pcm, during -> metrics.window(during) { decodeWindow(pcm) } })
             }
-            override fun feed(samples: FloatArray) = checkNotNull(recording).feed(samples)
+            override fun feed(samples: FloatArray): String? = checkNotNull(recording).feed(samples)
             override fun finish(): String {
                 try { return checkNotNull(recording).finish() }
                 finally { recording = null; vad?.release(); vad = null }

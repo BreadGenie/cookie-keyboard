@@ -5,7 +5,8 @@ internal class ActionTextTransaction(
     private val prepare: () -> Unit,
     private val writePartial: (String) -> Unit,
     private val writeFinal: (String) -> Unit,
-    private val finish: () -> Unit
+    private val finish: () -> Unit,
+    private val discardPartial: (() -> Unit)? = null
 ) {
     private var isFinished = false
     private var partialText: String? = null
@@ -30,11 +31,12 @@ internal class ActionTextTransaction(
     fun cancel() {
         if (isFinished) return
         val partial = partialText
-        if (partial != null) commit(partial)
+        if (partial != null && discardPartial == null) commit(partial)
         else {
             // Committing "" would replace selected text even though this action
             // has never written anything. End the transaction without an edit.
             isFinished = true
+            if (partial != null) discardPartial?.invoke()
             finish()
         }
     }

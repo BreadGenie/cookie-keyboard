@@ -18,23 +18,38 @@ class ParakeetStore(private val filesDir: File, val artifacts: List<ModelArtifac
                     private val vocabulary: ModelArtifact? = if(artifacts == PINNED) BPE else null) {
     val directory = File(filesDir, "sherpa/parakeet")
     private val staging = File(filesDir, "sherpa/parakeet-download")
+    private val backup = File(filesDir, "sherpa/parakeet-previous")
     val totalBytes: Long get() = artifacts.sumOf { it.bytes }
     private val identity get() = artifacts.joinToString("\n") { "${it.name}:${it.bytes}:${it.sha256}" }
+    private fun hasVerifiedInstall(): Boolean {
+        val marker = File(directory, "ready")
+        return marker.isFile && marker.readText() == identity &&
+            artifacts.all { File(directory, it.name).length() == it.bytes }
+    }
+
     fun isReady(): Boolean {
-        // Settings may check readiness on every import progress update. Never wait
-        // on the model-copy owner from the UI thread.
-        if(!owner.tryLock()) return false
+        // A verified working model stays ready while its replacement is staged.
+        if (runCatching {
+                hasVerifiedInstall() && (vocabulary?.let { verify(File(directory, it.name), it) } ?: true)
+            }.getOrDefault(false)) return true
+        if (!owner.tryLock()) return false
         return try {
-            val marker = File(directory, "ready")
-            if(!marker.isFile || marker.readText() != identity ||
-                !artifacts.all { a -> File(directory, a.name).length() == a.bytes }) return false
-            // v64/v65 migration. Only this provisioning owner writes derived files.
-            // Verify source tokens again before deriving; never trust just their size.
+            recoverPreviousInstall()
+            if (!hasVerifiedInstall()) return false
             ensureVocabulary(directory)
             true
-        } catch(_: Exception) { false }
+        } catch (_: Exception) { false }
         finally { owner.unlock() }
     }
+
+    private fun moveDirectory(from: File, to: File) {
+        Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    private fun recoverPreviousInstall() {
+        if (!directory.exists() && backup.exists()) moveDirectory(backup, directory)
+    }
+
     private fun ensureVocabulary(target: File) {
         val pin = vocabulary ?: return
         if(verify(File(target, pin.name), pin)) return
@@ -53,13 +68,20 @@ class ParakeetStore(private val filesDir: File, val artifacts: List<ModelArtifac
     }
     fun delete() = owner.withLock {
         File(directory, "ready").delete()
-        check(directory.deleteRecursively() && staging.deleteRecursively()) { "Could not delete Parakeet files" }
+        check(directory.deleteRecursively() && staging.deleteRecursively() && backup.deleteRecursively()) { "Could not delete Parakeet files" }
     }
-    /** Each opener is consumed once; names from providers are deliberately not trusted. */
+    /**
+     * Each opener is consumed once; names from providers are deliberately not
+     * trusted. An explicit update sets [force] so a new copy is verified into
+     * staging before the working model is replaced; a failed verify leaves the
+     * active model untouched.
+     */
     fun importFiles(sources: List<() -> InputStream>,
                                   progress: (Long, Long) -> Unit = { _, _ -> },
-                                  checkCancelled: () -> Unit = {}) = owner.withLock {
-        if(isReady()) return@withLock
+                                  checkCancelled: () -> Unit = {},
+                                  force: Boolean = false) = owner.withLock {
+        recoverPreviousInstall()
+        if(!force && isReady()) return@withLock
         staging.deleteRecursively()
         check(staging.mkdirs())
         val found = mutableSetOf<String>()
@@ -129,8 +151,15 @@ class ParakeetStore(private val filesDir: File, val artifacts: List<ModelArtifac
             ensureVocabulary(staging)
             checkCancelled()
             File(staging, "ready").writeText(identity)
-            check(!directory.exists() || directory.deleteRecursively())
-            Files.move(staging.toPath(), directory.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            check(backup.deleteRecursively())
+            if (directory.exists()) moveDirectory(directory, backup)
+            try {
+                moveDirectory(staging, directory)
+            } catch (failure: Exception) {
+                recoverPreviousInstall()
+                throw failure
+            }
+            backup.deleteRecursively()
         } finally {
             staging.deleteRecursively()
         }

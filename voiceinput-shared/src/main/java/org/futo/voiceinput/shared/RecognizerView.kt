@@ -34,12 +34,13 @@ import org.futo.voiceinput.shared.whisper.MultiModelRunConfiguration
 data class RecognizerViewSettings(
     val shouldShowVerboseFeedback: Boolean,
     val shouldShowInlinePartialResult: Boolean,
-    val shouldAnimateBubble: Boolean,
 
     val modelRunConfiguration: MultiModelRunConfiguration,
     val decodingConfiguration: DecodingConfiguration,
     val recordingConfiguration: RecordingSettings,
-    val personalDictionary: (() -> List<String>)? = null
+    val personalDictionary: (() -> List<String>)? = null,
+    /** Shared opt-in; delivery to the editor is owned by the host. */
+    val segmentPreview: Boolean = SegmentPreviewSetting.DEFAULT_ENABLED
 )
 
 private val VerboseAnnotations = hashMapOf(
@@ -65,9 +66,15 @@ interface RecognizerViewListener {
 
     fun recordingStarted(device: MicrophoneDeviceState)
 
+    fun microphoneChanged(device: MicrophoneDeviceState) {}
+
+    fun microphoneSwitchFailed() {}
+
     fun finished(result: String)
 
     fun partialResult(result: String)
+    /** Cumulative completed-segment transcript; never a live partial result. */
+    fun recordingPreview(text: String) {}
 
     // Return true if a permission modal was shown, otherwise return false
     fun requestPermission(onGranted: () -> Unit, onRejected: () -> Unit): Boolean
@@ -86,7 +93,7 @@ class RecognizerView(
     private val statusState = mutableStateOf(MagnitudeState.NOT_TALKED_YET)
 
     enum class CurrentView {
-        LoadingCircle, PartialDecodingResult, InnerRecognize, PermissionError, ModelError
+        LoadingCircle, PartialDecodingResult, InnerRecognize, PermissionError, MicrophoneError, ModelError
     }
 
     private val loadingCircleText = mutableStateOf("")
@@ -100,6 +107,13 @@ class RecognizerView(
         deviceName = "",
         bluetoothPreferredByUser = false
     ))
+
+    val currentView: CurrentView get() = currentViewState.value
+    val microphone: MicrophoneDeviceState get() = currentDeviceState.value
+    val level: Float get() = magnitudeState.floatValue
+    val magnitudeStatus: MagnitudeState get() = statusState.value
+
+    fun openMicrophoneSettings() = recognizer.openPermissionSettings()
 
     @Composable
     fun Content() {
@@ -124,7 +138,7 @@ class RecognizerView(
                 )
             }
 
-            CurrentView.PermissionError -> {
+            CurrentView.PermissionError, CurrentView.MicrophoneError -> {
                 Column {
                     RecognizeMicError(openSettings = { recognizer.openPermissionSettings() })
                 }
@@ -183,6 +197,13 @@ class RecognizerView(
             currentViewState.value = CurrentView.ModelError
         }
 
+        override fun microphoneFailed() {
+            listener.cancelled()
+            currentViewState.value = CurrentView.MicrophoneError
+        }
+
+        override fun recordingPreview(text: String) = listener.recordingPreview(text)
+
         override fun partialResult(result: String) {
             listener.partialResult(result)
             if (settings.shouldShowInlinePartialResult && result.isNotBlank()) {
@@ -231,8 +252,15 @@ class RecognizerView(
             listener.recordingStarted(device)
         }
 
+        override fun microphoneChanged(device: MicrophoneDeviceState) {
+            currentDeviceState.value = device
+            listener.microphoneChanged(device)
+        }
+
+        override fun microphoneSwitchFailed() = listener.microphoneSwitchFailed()
+
         override fun updateMagnitude(magnitude: Float, state: MagnitudeState) {
-            if(settings.shouldAnimateBubble) magnitudeState.floatValue = magnitude
+            magnitudeState.floatValue = magnitude
             statusState.value = state
             currentViewState.value = CurrentView.InnerRecognize
         }
@@ -252,7 +280,8 @@ class RecognizerView(
             modelRunConfiguration = settings.modelRunConfiguration,
             decodingConfiguration = settings.decodingConfiguration,
             recordingConfiguration = settings.recordingConfiguration,
-            personalDictionary = settings.personalDictionary
+            personalDictionary = settings.personalDictionary,
+            segmentPreview = settings.segmentPreview
         )
     )
 

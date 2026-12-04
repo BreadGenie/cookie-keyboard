@@ -23,12 +23,15 @@ class SherpaFinalRecognizer(private val context: Context, private val modelDirec
     private var feeder = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private val hotwords = SherpaHotwordSnapshot(glossary)
     private var feeding: kotlinx.coroutines.Deferred<Unit>? = null
-    @Synchronized override fun beginRecording() {
+    private var onPreview: (String) -> Unit = {}
+
+    @Synchronized override fun beginRecording(onPreview: (String) -> Unit) {
         check(work == null || work!!.terminal())
         queue.cancel(); feeder.cancel()
         queue = SherpaFeedQueue()
         feeder = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
         feeding = null
+        this.onPreview = onPreview
         hotwords.begin()
     }
     override fun feed(samples: FloatArray) = queue.offer(samples)
@@ -50,14 +53,14 @@ class SherpaFinalRecognizer(private val context: Context, private val modelDirec
                     { SherpaWorkers.acquire(context, generation) },
                     { failed -> SherpaWorkers.release(generation, failed) }, hotwords.value())
                 loading = next
-                synchronized(this@SherpaFinalRecognizer) {
+                val (recordingQueue, publishPreview) = synchronized(this@SherpaFinalRecognizer) {
                     check(cancellations.get() == epoch && (work == null || work!!.terminal()))
                     work = next
+                    queue to onPreview
                 }
                 next.load()
-                val recordingQueue = queue
                 feeding = feeder.async {
-                    try { recordingQueue.consume { next.feed(it) } }
+                    try { recordingQueue.consume { next.feed(it)?.let(publishPreview) } }
                     catch (e: Throwable) { next.cancel(); throw e }
                 }
             } catch(_: Throwable) {
@@ -128,8 +131,8 @@ internal class SherpaWork(private val generation: Long, private val kind: String
             return finish()
         } catch(_: Throwable) { cancel(); throw SherpaFailure() }
     }
-    fun feed(samples: FloatArray) {
-        try { call(SherpaSession.FEED, samples) }
+    fun feed(samples: FloatArray): String? {
+        try { return call(SherpaSession.FEED, samples) }
         catch (_: Throwable) { cancel(); throw SherpaFailure() }
     }
     fun finish(): String {

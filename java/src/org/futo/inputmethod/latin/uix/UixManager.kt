@@ -75,6 +75,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -121,6 +123,8 @@ import org.futo.inputmethod.latin.SupportsNavbarExtension
 import org.futo.inputmethod.latin.common.Constants
 import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.suggestions.SuggestionStripViewListener
+import org.futo.inputmethod.latin.uix.actions.VoiceInputAction
+import org.futo.inputmethod.latin.uix.actions.VoiceInputToolbarWindow
 import org.futo.inputmethod.latin.uix.actions.ActionEditor
 import org.futo.inputmethod.latin.uix.actions.ActionRegistry
 import org.futo.inputmethod.latin.uix.actions.AllActions
@@ -275,8 +279,12 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
         return latinIME.lifecycleScope
     }
 
-    override fun createInputTransaction(): ActionInputTransaction {
-        return latinIME.imeManager.createInputTransaction()
+    override fun createInputTransaction(onTyping: (() -> Unit)?): ActionInputTransaction {
+        return latinIME.imeManager.createInputTransaction(onTyping)
+    }
+
+    override fun createSegmentInputTransaction(): ActionInputTransaction {
+        return latinIME.imeManager.createSegmentInputTransaction()
     }
 
     override fun typeText(v: String) {
@@ -646,6 +654,11 @@ class UixManager(private val latinIME: LatinIME) {
 
     var currWindowActionWindow: MutableState<ActionWindow?> = mutableStateOf(null)
 
+    private var heldVoiceWindow: VoiceInputToolbarWindow? = null
+    private var heldVoicePointer: PointerId? = null
+    private var voiceUsesExpandableSuggestions = false
+    private var voiceEditorConnection: InputConnection? = null
+
     private var measuredTouchableHeight = 0
     val touchableHeight: Int
         get() = measuredTouchableHeight
@@ -671,7 +684,7 @@ class UixManager(private val latinIME: LatinIME) {
 
     /// public function to skip action override for voice input
     fun activateInternalVoiceIME() {
-        onActionActivatedInternal(org.futo.inputmethod.latin.uix.actions.VoiceInputAction, skipOverride = true)
+        onActionActivatedInternal(VoiceInputAction, skipOverride = true)
     }
 
     private fun onActionAltActivatedInternal(rawAction: Action) {
@@ -695,7 +708,8 @@ class UixManager(private val latinIME: LatinIME) {
 
     @Composable
     private fun MainKeyboardViewWithActionBar(
-        needToUseExpandableSuggestionUi: Boolean
+        needToUseExpandableSuggestionUi: Boolean,
+        voiceWindow: VoiceInputToolbarWindow? = null
     ) {
         val view = LocalView.current
 
@@ -713,7 +727,7 @@ class UixManager(private val latinIME: LatinIME) {
                 if(!inlineStuffHiddenByTyping.value) inlineSuggestions.value else emptyList()
             }
 
-            if(actionBarShown.value || inlineSuggestions.isNotEmpty()) {
+            if(actionBarShown.value || inlineSuggestions.isNotEmpty() || voiceWindow != null) {
                 ActionBar(
                     suggestedWordsOrNull,
                     suggestionStripListener,
@@ -744,11 +758,31 @@ class UixManager(private val latinIME: LatinIME) {
                     },
                     onQuickClipDismiss = { quickClipState.value = null },
                     needToUseExpandableSuggestionUi = needToUseExpandableSuggestionUi,
-                    loading = latinIME.imeManager.isImeLoading()
+                    loading = latinIME.imeManager.isImeLoading(),
+                    voiceToolbar = voiceWindow?.let { window -> { window.Toolbar() } },
+                    onVoiceHold = if (ActionRegistry.getActionOverride(latinIME, VoiceInputAction) == VoiceInputAction) {
+                        { pointer ->
+                            onActionActivated(VoiceInputAction)
+                            if (pointer != null) {
+                                heldVoiceWindow = currWindowActionWindow.value as? VoiceInputToolbarWindow
+                                // Hold-to-talk ends on release; silence finalization is
+                                // reserved for tap-to-toggle sessions.
+                                heldVoiceWindow?.setHoldToTalk()
+                                heldVoicePointer = pointer
+                            }
+                        }
+                    } else null
                 )
             }
         }
     }
+
+    private fun usesExpandableSuggestions(): Boolean =
+        expandableSuggestionCfg.value.useExpandableUi && suggestedWords.value?.size()?.equals(0) != true
+            && !mainKeyboardHidden.value
+            && (quickClipState.value == null || inlineStuffHiddenByTyping.value)
+            && currentNotice.value == null
+            && (inlineSuggestions.value.isEmpty() || inlineStuffHiddenByTyping.value)
 
     private fun enterActionWindowView(action: Action) {
         assert(action.windowImpl != null)
@@ -761,6 +795,10 @@ class UixManager(private val latinIME: LatinIME) {
 
         currWindowActionWindow.value = (action.windowImpl!!)(keyboardManagerForAction, persistentStates[action])
 
+        if (currWindowActionWindow.value is VoiceInputToolbarWindow) {
+            voiceUsesExpandableSuggestions = usesExpandableSuggestions()
+            voiceEditorConnection = latinIME.currentInputConnection
+        }
         mainKeyboardHidden.value = currWindowActionWindow.value?.onlyShowAboveKeyboard == false
 
         if(action.keepScreenAwake) {
@@ -785,6 +823,9 @@ class UixManager(private val latinIME: LatinIME) {
             return false
         }
 
+        heldVoiceWindow = null
+        heldVoicePointer = null
+        voiceEditorConnection = null
         currWindowAction.value = null
         currWindowActionWindow.value = null
 
@@ -1283,16 +1324,31 @@ class UixManager(private val latinIME: LatinIME) {
             TutorialArrow()
 
             KeyboardWindowSelector { gap ->
-                Column {
+                Column(Modifier.pointerInput(Unit) {
+                    try {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.id == heldVoicePointer && !it.pressed }) {
+                                    heldVoiceWindow?.stopRecording()
+                                    heldVoiceWindow = null
+                                    heldVoicePointer = null
+                                }
+                            }
+                        }
+                    } finally {
+                        if (heldVoiceWindow != null) closeActionWindow()
+                    }
+                }) {
                     Box(Modifier.onGloballyPositioned { floatingPreeditPosition.value = it })
-                    // TODO: Refactor how we handle expandable suggestions here to not be a mess
+                    val voiceWindow = currWindowActionWindow.value as? VoiceInputToolbarWindow
                     val needToUseExpandableSuggestionUi =
-                        expandableSuggestionCfg.value.useExpandableUi && suggestedWords.value?.size()?.equals(0) != true
-                                && mainKeyboardHidden.value == false
-                                && (quickClipState.value == null || inlineStuffHiddenByTyping.value)
-                                && currentNotice.value == null
-                                && (inlineSuggestions.value.isEmpty() || inlineStuffHiddenByTyping.value)
+                        if (voiceWindow != null) voiceUsesExpandableSuggestions else usesExpandableSuggestions()
                     when {
+                        voiceWindow != null -> MainKeyboardViewWithActionBar(
+                            needToUseExpandableSuggestionUi, voiceWindow
+                        )
+
                         currWindowActionWindow.value != null -> ActionViewWithHeader(
                             currWindowActionWindow.value!!,
                             needToUseExpandableSuggestionUi
@@ -1320,7 +1376,9 @@ class UixManager(private val latinIME: LatinIME) {
                             it
                         }
                     }) {
-                        if(needToUseExpandableSuggestionUi) {
+                        if (needToUseExpandableSuggestionUi && voiceWindow != null) {
+                            voiceWindow.Toolbar()
+                        } else if(needToUseExpandableSuggestionUi) {
                             ActionBarWithExpandableCandidates(
                                 suggestedWords.value,
                                 suggestionStripListener,
@@ -1614,7 +1672,18 @@ class UixManager(private val latinIME: LatinIME) {
 
     private val quickClipState: MutableState<QuickClipState?> = mutableStateOf(null)
     fun dismissQuickClips() { quickClipState.value = null }
-    fun inputStarted(editorInfo: EditorInfo?) {
+    fun inputStarted(editorInfo: EditorInfo?, restarting: Boolean) {
+        if (currWindowActionWindow.value is VoiceInputToolbarWindow) {
+            val previous = this.editorInfo
+            val sameEditor = restarting && voiceEditorConnection != null &&
+                voiceEditorConnection === latinIME.currentInputConnection &&
+                previous != null && editorInfo != null &&
+                previous.packageName == editorInfo.packageName &&
+                previous.fieldId == editorInfo.fieldId &&
+                previous.fieldName == editorInfo.fieldName &&
+                previous.inputType == editorInfo.inputType
+            if (!sameEditor) closeActionWindow()
+        }
         try {
             checkIfDictInstalled()
         } catch(e: Exception) {

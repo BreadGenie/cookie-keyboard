@@ -7,6 +7,7 @@ import android.view.inputmethod.InputConnection
 import androidx.lifecycle.LifecycleCoroutineScope
 import androidx.lifecycle.lifecycleScope
 import org.futo.inputmethod.engine.general.ActionInputTransactionIME
+import org.futo.inputmethod.event.Event
 import org.futo.inputmethod.keyboard.KeyboardSwitcher
 import org.futo.inputmethod.latin.LatinIME
 import org.futo.inputmethod.latin.SuggestedWords
@@ -93,6 +94,13 @@ class IMEHelper(
             cfg = cfg
         )
     }
+
+    fun replayInputEvent(event: Event, source: ActionInputTransactionIME) {
+        val ime = latinIME.imeManager.getActiveIME(Settings.getInstance().current)
+        if (ime !== source) ime.onEvent(event)
+    }
+
+    /** Type keys through to the normal IME while a segment-preview transaction is active. */
 
     fun endInputTransaction(inputTransactionIME: ActionInputTransactionIME) {
         latinIME.imeManager.endInputTransaction(inputTransactionIME)

@@ -22,8 +22,9 @@ internal class SherpaIncremental(
     private val text = StringBuilder()
     private var finished = false
     val windows = ArrayList<SherpaWindow>()
-    fun feed(samples: FloatArray) {
+    fun feed(samples: FloatArray): String? {
         check(!finished)
+        val previousLength = text.length
         try {
             check(total <= SherpaSession.MAX_SAMPLES - samples.size)
             for(sample in samples) {
@@ -35,6 +36,7 @@ internal class SherpaIncremental(
                 if(frameSize == 512) process(false)
             }
         } catch (failure: Throwable) { clear(); throw failure }
+        return if (text.length > previousLength) text.toString() else null
     }
     private fun closeSpeech() {
         if(start >= 0 && voiced >= 4000) speech.add(SherpaWindow(start, lastSpeechEnd))
