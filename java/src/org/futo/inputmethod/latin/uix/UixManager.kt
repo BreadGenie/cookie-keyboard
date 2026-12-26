@@ -1504,7 +1504,7 @@ class UixManager(private val latinIME: LatinIME) {
 
     fun cleanUpPersistentStates() {
         for((key, value) in persistentStates.entries) {
-            if(currWindowAction != key) {
+            if(currWindowAction.value != key) {
                 latinIME.lifecycleScope.launch { value?.cleanUp() }
             }
         }
@@ -1672,7 +1672,10 @@ class UixManager(private val latinIME: LatinIME) {
     fun dismissQuickClips() { quickClipState.value = null }
     fun inputStarted(editorInfo: EditorInfo?, restarting: Boolean) {
         val voice = currWindowActionWindow.value as? VoiceInputToolbarWindow
-        if (voice != null && (!restarting || !voice.isEditorFocused())) closeActionWindow()
+        // A voice session hidden by a transient keyboard hide survives input
+        // restarting in its originating editor; anything else ends it.
+        if (voice != null && (!restarting ||
+            !(voice.isEditorFocused() || voice.isEditorSuspendedFor(editorInfo)))) closeActionWindow()
         try {
             checkIfDictInstalled()
         } catch(e: Exception) {
@@ -1707,6 +1710,30 @@ class UixManager(private val latinIME: LatinIME) {
         resizers.hideResizer()
         inlineSuggestions.value = emptyList()
         floatingPreeditText.value = ""
+    }
+
+    /**
+     * Keyboard hidden without finishing input in the editor (back button,
+     * swipe-down, hide-keyboard affordance). A voice session keeps recording
+     * with delivery suspended and resumes when the same editor is shown
+     * again; all other action windows close as before.
+     */
+    fun onInputViewHiddenTransient() {
+        latinIME.imeManager.suspendVoiceEditor()
+        if ((currWindowActionWindow.value as? VoiceInputToolbarWindow)?.survivesHide == true) {
+            languageSwitcherDialog?.dismiss()
+            isShowingActionEditor.value = false
+            resizers.hideResizer()
+            inlineSuggestions.value = emptyList()
+            floatingPreeditText.value = ""
+            return
+        }
+        onInputFinishing()
+    }
+
+    /** Input view shown again; let a surviving voice session deliver pending results. */
+    fun onInputViewResumed() {
+        (currWindowActionWindow.value as? VoiceInputToolbarWindow)?.onEditorResumed()
     }
 
     // Called by InputLogic on any event

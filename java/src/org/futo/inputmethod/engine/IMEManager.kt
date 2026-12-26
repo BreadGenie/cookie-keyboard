@@ -1,6 +1,7 @@
 package org.futo.inputmethod.engine
 
 import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +54,72 @@ private val ImesEverUsedWithDictionaryPersonalization = SettingsKey(
     stringSetPreferencesKey("ImesEverUsedWithDictionaryPersonalization"),
     emptySet()
 )
+
+internal data class VoiceEditorIdentity(
+    val packageName: String?,
+    val fieldId: Int,
+    val fieldName: String?,
+    val inputType: Int
+)
+
+private fun EditorInfo.voiceIdentity() =
+    VoiceEditorIdentity(packageName, fieldId, fieldName, inputType)
+
+/**
+ * Binding of one dictation session to its originating editor.
+ *
+ * A transient keyboard hide (input view hidden without finishing input, e.g.
+ * back/swipe-down) suspends the binding instead of invalidating it: recording
+ * may continue, but delivery is paused. Resuming requires the same editor
+ * identity and the same [connection]: fields inside one WebView or Compose view
+ * can share an identity. Anything else, a true input finish, or closing
+ * permanently invalidates it so a transcript can never migrate to another field.
+ */
+internal class VoiceEditorBinding(
+    val identity: VoiceEditorIdentity,
+    private val connection: Any?,
+    generation: Long
+) {
+    enum class State { Active, Suspended, Invalidated, Closed }
+
+    var state = State.Active
+        private set
+    var generation = generation
+        private set
+
+    val isSuspended: Boolean get() = state == State.Suspended
+
+    fun matches(candidate: VoiceEditorIdentity, connection: Any?): Boolean =
+        candidate == identity && connection != null && connection === this.connection
+
+    fun suspend() {
+        if (state == State.Active) state = State.Suspended
+    }
+
+    /**
+     * Attempt to resume a suspended binding at [generation]. Returns true only when
+     * the candidate is the originating editor; any mismatch invalidates permanently.
+     */
+    fun resume(candidate: VoiceEditorIdentity?, connection: Any?, generation: Long): Boolean = when (state) {
+        State.Suspended -> if (candidate != null && matches(candidate, connection)) {
+            this.generation = generation
+            state = State.Active
+            true
+        } else {
+            state = State.Invalidated
+            false
+        }
+        State.Active, State.Invalidated, State.Closed -> false
+    }
+
+    fun invalidate() {
+        if (state != State.Closed) state = State.Invalidated
+    }
+
+    fun close() {
+        state = State.Closed
+    }
+}
 
 enum class IMEKind(val factory: (IMEHelper) -> IMEInterface) {
     General({ GeneralIME(it) }),
@@ -143,15 +210,37 @@ class IMEManager(
         inInput = true
         startIme(ime)
         prevSelection = null
+        resumeSuspendedVoiceEditor()
     }
 
-    fun onFinishInput() {
+    /** [transientHide]: finish typing as usual, but keep a voice session resumable. */
+    @JvmOverloads fun onFinishInput(transientHide: Boolean = false) {
         inputViewGeneration++
         val ime = getActiveIME(settings.current)
         inInput = false
         ime.onFinishInput()
 
         currentActionInputTransactionIME?.let { endInputTransaction(it) }
+
+        if (transientHide) suspendVoiceEditor() else invalidateVoiceEditor()
+    }
+
+    /** A true input finish (editor change, IME unbind) ends even a suspended binding. */
+    fun invalidateVoiceEditor() {
+        activeVoiceHandle?.binding?.invalidate()
+        activeVoiceHandle = null
+    }
+
+    /** Transient keyboard hide: pause editor delivery, keep the session resumable. */
+    fun suspendVoiceEditor() {
+        activeVoiceHandle?.binding?.suspend()
+    }
+
+    private fun resumeSuspendedVoiceEditor() {
+        val handle = activeVoiceHandle ?: return
+        if (!handle.binding.isSuspended) return
+        if (!handle.binding.resume(helper.getCurrentEditorInfo()?.voiceIdentity(),
+                helper.getCurrentInputConnection(), inputViewGeneration)) activeVoiceHandle = null
     }
 
     fun clearUserHistoryDictionaries() {
@@ -219,13 +308,63 @@ class IMEManager(
         return ime
     }
 
+    private var activeVoiceHandle: VoiceEditorHandle? = null
+
+    private inner class VoiceEditorHandle(
+        val binding: VoiceEditorBinding,
+        private val connection: InputConnection?,
+        private val writable: Boolean
+    ) : VoiceEditor {
+        override fun isFocused(): Boolean {
+            if (binding.state != VoiceEditorBinding.State.Active || !inInput ||
+                binding.generation != inputViewGeneration || !writable ||
+                helper.context.isDeviceLocked) return false
+            val currentEditor = helper.getCurrentEditorInfo() ?: return false
+            return binding.matches(currentEditor.voiceIdentity(), helper.getCurrentInputConnection())
+        }
+
+        override fun isSuspended(): Boolean = binding.isSuspended
+
+        override fun isSuspendedFor(editorInfo: EditorInfo?): Boolean =
+            binding.isSuspended && editorInfo != null &&
+                binding.matches(editorInfo.voiceIdentity(), helper.getCurrentInputConnection())
+
+        private fun readContext(connection: InputConnection) = TextContext(
+            connection.getTextBeforeCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0),
+            connection.getTextAfterCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0)
+        )
+
+        override fun insert(text: String): Boolean {
+            if (connection == null || !isFocused() || currentActionInputTransactionIME != null) return false
+            if (text.isBlank()) return true
+            // Finish regular keyboard composition for this synchronous edit, then restore typing.
+            return try {
+                helper.requestCursorUpdate()
+                if (!isFocused()) return false
+                val transaction = createInputTransaction()
+                try {
+                    if (!isFocused()) return false
+                    val formatted = ModelOutputSanitizer.sanitize(text, readContext(connection))
+                    if (formatted.isBlank()) return true
+                    // A buffering wrapper can report success before the editor receives the write.
+                    isFocused() && connection.commitText(formatted, 1)
+                } finally {
+                    transaction.cancel()
+                }
+            } catch (_: RuntimeException) {
+                // Remote reads during transaction creation can fail before commitText runs.
+                false
+            }
+        }
+
+        override fun close() {
+            binding.close()
+            if (activeVoiceHandle === this) activeVoiceHandle = null
+        }
+    }
+
     fun openVoiceEditor(): VoiceEditor {
-        val connection = helper.getCurrentInputConnection()
         val editorInfo = helper.getCurrentEditorInfo()
-        val generation = inputViewGeneration
-        val packageName = editorInfo?.packageName
-        val fieldId = editorInfo?.fieldId
-        val fieldName = editorInfo?.fieldName
         val inputType = editorInfo?.inputType ?: InputType.TYPE_NULL
         val writable = inInput && when (inputType and InputType.TYPE_MASK_CLASS) {
             InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_NUMBER,
@@ -235,48 +374,17 @@ class IMEManager(
             else -> false
         }
 
-        return object : VoiceEditor {
-            private var closed = false
-
-            override fun isFocused(): Boolean {
-                if (closed || !inInput || generation != inputViewGeneration || !writable ||
-                    connection == null || helper.getCurrentInputConnection() !== connection ||
-                    helper.context.isDeviceLocked) return false
-                val currentEditor = helper.getCurrentEditorInfo() ?: return false
-                return currentEditor.packageName == packageName && currentEditor.fieldId == fieldId &&
-                    currentEditor.fieldName == fieldName && currentEditor.inputType == inputType
-            }
-
-            private fun readContext(connection: InputConnection) = TextContext(
-                connection.getTextBeforeCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0),
-                connection.getTextAfterCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0)
-            )
-
-            override fun insert(text: String): Boolean {
-                if (connection == null || !isFocused() || currentActionInputTransactionIME != null) return false
-                if (text.isBlank()) return true
-                // Finish regular keyboard composition for this synchronous edit, then restore typing.
-                return try {
-                    helper.requestCursorUpdate()
-                    if (!isFocused()) return false
-                    val transaction = createInputTransaction()
-                    try {
-                        if (!isFocused()) return false
-                        val formatted = ModelOutputSanitizer.sanitize(text, readContext(connection))
-                        if (formatted.isBlank()) return true
-                        // A buffering wrapper can report success before the editor receives the write.
-                        isFocused() && connection.commitText(formatted, 1)
-                    } finally {
-                        transaction.cancel()
-                    }
-                } catch (_: RuntimeException) {
-                    // Remote reads during transaction creation can fail before commitText runs.
-                    false
-                }
-            }
-
-            override fun close() { closed = true }
-        }
+        activeVoiceHandle?.binding?.invalidate()
+        val identity = VoiceEditorIdentity(
+            editorInfo?.packageName, editorInfo?.fieldId ?: 0,
+            editorInfo?.fieldName, inputType
+        )
+        val connection = helper.getCurrentInputConnection()
+        return VoiceEditorHandle(
+            VoiceEditorBinding(identity, connection, inputViewGeneration),
+            connection,
+            writable
+        ).also { activeVoiceHandle = it }
     }
 
     private fun startIme(ime: IMEInterface) {

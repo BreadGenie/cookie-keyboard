@@ -1,6 +1,7 @@
 package org.futo.inputmethod.latin.uix.actions
 
 import android.content.Intent
+import android.view.inputmethod.EditorInfo
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -135,6 +136,14 @@ class VoiceInputPersistentState(val manager: KeyboardManagerForAction) : Persist
 internal abstract class VoiceInputToolbarWindow(protected val editor: VoiceEditor) : ActionWindow() {
     fun isEditorFocused(): Boolean = editor.isFocused()
 
+    fun isEditorSuspendedFor(editorInfo: EditorInfo?): Boolean = editor.isSuspendedFor(editorInfo)
+
+    /** Message-only windows close when the keyboard hides; a dictation session continues. */
+    open val survivesHide: Boolean get() = false
+
+    /** Keyboard shown again in the originating editor after a transient hide. */
+    open fun onEditorResumed() {}
+
     override fun close(): CloseResult {
         editor.close()
         return CloseResult.Default
@@ -229,6 +238,13 @@ private class VoiceInputActionWindow(
     private var resultDelivery: VoiceResultDelivery? = null
     private var wasFinished = false
     private var closed = false
+    // Final transcript that arrived while the keyboard was transiently hidden;
+    // already in history, and delivered when the originating editor resumes.
+    private var pendingFinalTranscript: String? = null
+    // Only touched on historyWriter, which runs one write at a time.
+    private var savedWhileHidden = false
+    override val survivesHide: Boolean get() = true
+    private var suspendedOutcome: Pair<TranscriptOutcome, String>? = null
     private var recovery by mutableStateOf<TranscriptOutcome?>(null)
     private var stopRequested = false
     private var recordingStarted by mutableStateOf(false)
@@ -245,29 +261,59 @@ private class VoiceInputActionWindow(
         }
         manager.getLifecycleScope().launch(start = CoroutineStart.UNDISPATCHED) {
             val outcome = withContext(historyWriter + NonCancellable) {
-                TranscriptOutcome.record(transcript, inserted, VoiceTranscriptHistory(context)::add)
+                TranscriptOutcome.record(transcript, inserted) {
+                    savedWhileHidden || VoiceTranscriptHistory(context).add(it)
+                }
             }
             if (closed) return@launch
+            if (editor.isSuspended() && (outcome == TranscriptOutcome.OpenHistory ||
+                    outcome is TranscriptOutcome.CopyTranscript)) {
+                // Keyboard transiently hidden while history was written; offer
+                // recovery when the originating editor resumes.
+                suspendedOutcome = outcome to transcript
+                return@launch
+            }
             if (!editor.isFocused()) {
                 manager.closeActionWindow()
                 return@launch
             }
-            when (outcome) {
-                TranscriptOutcome.OpenHistory -> recovery = outcome
-                is TranscriptOutcome.CopyTranscript -> {
-                    recovery = outcome
-                    Toast.makeText(context, R.string.voice_recovery_needed, Toast.LENGTH_LONG).show()
-                }
-                TranscriptOutcome.Inserted -> {
-                    manager.announce(transcript)
-                    manager.closeActionWindow()
-                }
-                TranscriptOutcome.InsertedWithoutHistory -> {
-                    Toast.makeText(context, R.string.voice_history_save_failed, Toast.LENGTH_SHORT).show()
-                    manager.closeActionWindow()
-                }
+            showOutcome(outcome, transcript)
+        }
+    }
+
+    private fun showOutcome(outcome: TranscriptOutcome, transcript: String) {
+        when (outcome) {
+            TranscriptOutcome.OpenHistory -> recovery = outcome
+            is TranscriptOutcome.CopyTranscript -> {
+                recovery = outcome
+                Toast.makeText(context, R.string.voice_recovery_needed, Toast.LENGTH_LONG).show()
+            }
+            TranscriptOutcome.Inserted -> {
+                manager.announce(transcript)
+                manager.closeActionWindow()
+            }
+            TranscriptOutcome.InsertedWithoutHistory -> {
+                Toast.makeText(context, R.string.voice_history_save_failed, Toast.LENGTH_SHORT).show()
+                manager.closeActionWindow()
             }
         }
+    }
+
+    override fun onEditorResumed() {
+        if (!editor.isFocused()) {
+            // A pending transcript is already in history.
+            manager.closeActionWindow()
+            return
+        }
+        val pending = pendingFinalTranscript
+        if (pending != null) {
+            pendingFinalTranscript = null
+            resultDelivery?.deliver(pending)
+            return
+        }
+        val suspended = suspendedOutcome ?: return
+        suspendedOutcome = null
+        showOutcome(suspended.first, suspended.second)
     }
 
     private val initJob = manager.getLifecycleScope().launch(Dispatchers.Default) {
@@ -289,13 +335,13 @@ private class VoiceInputActionWindow(
         }
 
         withContext(Dispatchers.Main) {
-            if (!editor.isFocused()) {
+            if (!editor.isFocused() && !editor.isSuspended()) {
                 manager.closeActionWindow()
                 return@withContext
             }
             resultDelivery = VoiceResultDelivery(
                 segmentPreview, recognizerView.supportsSegmentPreview, editor::isFocused,
-                editor::insert, ::complete
+                editor::insert, ::complete, editor::isSuspended
             )
             this@VoiceInputActionWindow.recognizerView.value = recognizerView
             recognizerView.reset(preserveFastResidency = true)
@@ -404,6 +450,8 @@ private class VoiceInputActionWindow(
 
     override fun close(): CloseResult {
         closed = true
+        pendingFinalTranscript = null
+        suspendedOutcome = null
         recovery = null
         resultDelivery?.invalidate()
         resultDelivery = null
@@ -461,6 +509,20 @@ private class VoiceInputActionWindow(
 
     override fun finished(result: String) {
         if (closed) return
+        if (editor.isSuspended()) {
+            // Processing finished while the keyboard is transiently hidden: release
+            // the microphone and audio focus, save now, and insert on resume.
+            pendingFinalTranscript = result
+            wasFinished = true
+            recognizerView.value?.closeCompleted()
+            // Undispatched so the write survives the service being destroyed right after.
+            manager.getLifecycleScope().launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(historyWriter + NonCancellable) {
+                    savedWhileHidden = VoiceTranscriptHistory(context).add(result)
+                }
+            }
+            return
+        }
         if (editor.isFocused()) resultDelivery?.deliver(result) else manager.closeActionWindow()
     }
 

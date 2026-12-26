@@ -628,6 +628,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         super.onStartInputView(info, restarting)
         onSizeMaybeUpdated()
         imeManager.onStartInput()
+        uixManager.onInputViewResumed()
         latinIMELegacy.onStartInputView(info, restarting)
         lifecycleScope.launch { uixManager.showUpdateNoticeIfNeeded() }
         updateColorsIfDynamicChanged()
@@ -635,13 +636,27 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        uixManager.onInputFinishing()
+        if (finishingInput) {
+            uixManager.onInputFinishing()
+        } else {
+            // Transient hide (e.g. back/swipe-down): input continues in the
+            // same editor, so a voice session suspends instead of cancelling.
+            uixManager.onInputViewHiddenTransient()
+        }
         super.onFinishInputView(finishingInput)
         latinIMELegacy.onFinishInputView(finishingInput)
-        imeManager.onFinishInput()
+        imeManager.onFinishInput(transientHide = !finishingInput)
+    }
+
+    override fun onUnbindInput() {
+        // An editor app that dies while the keyboard is hidden gets no onFinishInput().
+        imeManager.invalidateVoiceEditor()
+        uixManager.onInputFinishing()
+        super.onUnbindInput()
     }
 
     override fun onFinishInput() {
+        imeManager.invalidateVoiceEditor()
         uixManager.onInputFinishing()
         super.onFinishInput()
         latinIMELegacy.onFinishInput()
@@ -662,7 +677,9 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         super.onWindowHidden()
         org.futo.voiceinput.shared.sherpa.SherpaResidency.keyboardVisible(false)
         latinIMELegacy.onWindowHidden()
-        uixManager.onInputFinishing()
+        // Window hidden can be a transient hide of the same editor; only a
+        // preceding finishingInput=true (or onFinishInput) ends the session.
+        uixManager.onInputViewHiddenTransient()
     }
 
     override fun onUpdateSelection(

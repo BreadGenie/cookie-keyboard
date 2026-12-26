@@ -6,10 +6,12 @@ internal class VoiceResultDelivery(
     supportsSegmentPreview: Boolean,
     private val isFocused: () -> Boolean,
     private val write: (String) -> Boolean,
-    private val completed: (transcript: String, fullyInserted: Boolean) -> Unit
+    private val completed: (transcript: String, fullyInserted: Boolean) -> Unit,
+    /** Transient keyboard hide: neither preview nor final delivery consumes the session. */
+    private val isSuspended: () -> Boolean = { false }
 ) {
     private val segments = if (previewEnabled && supportsSegmentPreview)
-        SegmentDelivery(write, isFocused) else null
+        SegmentDelivery(write, isFocused, isSuspended) else null
 
     private enum class State { Pending, Cancelled, Completed }
     private var state = State.Pending
@@ -26,10 +28,14 @@ internal class VoiceResultDelivery(
 
     /** Recognition callbacks and editor effects run on the main thread. */
     fun preview(transcript: String) {
+        if (isSuspended()) return
         if (synchronized(this) { state == State.Pending }) segments?.preview(transcript)
     }
 
     fun deliver(transcript: String) {
+        // While suspended the caller retains the final transcript and retries
+        // on resume; claiming here would discard it.
+        if (isSuspended()) return
         if (!claim()) return
         if (!isFocused()) return
         val inserted = transcript.isBlank() || (segments?.finish(transcript) ?: write(transcript))

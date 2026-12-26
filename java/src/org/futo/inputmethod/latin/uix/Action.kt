@@ -46,6 +46,17 @@ interface VoiceEditor {
     fun isFocused(): Boolean
     fun insert(text: String): Boolean
     fun close()
+
+    /**
+     * True while the keyboard is transiently hidden in the same editor (input
+     * view finished without finishing input, e.g. back/swipe-down). Recording
+     * may continue, but [isFocused] stays false so delivery is paused until
+     * the same editor resumes; it can never resume into a different editor.
+     */
+    fun isSuspended(): Boolean = false
+
+    /** True when transiently hidden and [editorInfo] is the originating editor. */
+    fun isSuspendedFor(editorInfo: EditorInfo?): Boolean = false
 }
 
 data class DialogRequestItem(

@@ -82,6 +82,40 @@ class VoiceDraftSafetyTest {
         assertEquals(listOf("replacement" to true), editor.completions)
     }
 
+    @Test fun transientHidePausesPreviewAndFinalDeliveryWithoutConsumingSession() {
+        var suspended = false
+        var focused = true
+        val writes = mutableListOf<String>()
+        val completions = mutableListOf<Pair<String, Boolean>>()
+        val delivery = VoiceResultDelivery(
+            previewEnabled = true,
+            supportsSegmentPreview = true,
+            isFocused = { focused },
+            write = { replacement -> writes.add(replacement); true },
+            completed = { transcript, inserted -> completions.add(transcript to inserted) },
+            isSuspended = { suspended }
+        )
+
+        delivery.preview("first")
+        // Keyboard transiently hidden in same editor: previews pause, not stop.
+        suspended = true
+        focused = false
+        delivery.preview("first second")
+        delivery.deliver("first second third")
+        assertEquals(listOf("first"), writes)
+        assertTrue(completions.isEmpty())
+
+        // Same editor resumes: remaining speech delivers exactly once.
+        suspended = false
+        focused = true
+        delivery.preview("first second")
+        delivery.deliver("first second third")
+        delivery.deliver("first second third")
+
+        assertEquals(listOf("first", " second", " third"), writes)
+        assertEquals(listOf("first second third" to true), completions)
+    }
+
     @Test fun rejectedFinalWritePreservesDraftAndReportsFullTranscriptOnce() {
         val editor = Editor()
         editor.acceptWrite = false
