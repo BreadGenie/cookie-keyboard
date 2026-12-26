@@ -134,7 +134,7 @@ dependencies {
 
     testImplementation 'junit:junit:4.13.2'
 }
-// Pinned release AAR is verified before selecting its classes and two ARM64 JNI members.
+// prepare.py verifies the pinned AAR members and the JNI library from build-native.py.
 // Local jar + JNI avoids transitive competing ONNX runtimes and unused C++ wrappers.
 def prepareSherpa = tasks.register('prepareSherpa', Exec) {
     inputs.file rootProject.file('tools/sherpa/prepare.py')

@@ -39,6 +39,25 @@ class ModelCatalogTest {
         assertEquals(661932380L, entry.totalBytes)
     }
 
+    @Test fun cohereIsPinnedOptionalAndKeptApartFromParakeet() {
+        val entry = ModelCatalog.byId(ModelCatalog.COHERE_ID)!!
+        assertEquals(955345836L, entry.totalBytes)
+        assertFalse(entry.recommended)
+        assertTrue(entry.segmentPreviewCapable)
+        assertTrue(entry.artifacts.all { "/resolve/main/" !in it.url })
+        val root = java.io.File("unused")
+        assertNotEquals(ModelCatalog.byId(ModelCatalog.PARAKEET_ID)!!.sherpaStore(root).directory,
+            entry.sherpaStore(root).directory)
+        // The engine's file list and the downloaded files must stay in step.
+        val dir = java.nio.file.Files.createTempDirectory("cohere-files").toFile()
+        try {
+            entry.artifacts.forEach { java.io.File(dir, it.name).writeText("x") }
+            val used = org.futo.voiceinput.shared.sherpa.SherpaModels.files(
+                org.futo.voiceinput.shared.sherpa.SherpaModels.COHERE, dir)
+            assertEquals(entry.artifacts.map { it.name }.toSet(), used.map { it.name }.toSet())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun whisperSourcesAndPinsAreTheVerifiedUpstreamOnes() {
         val small = ModelCatalog.byId(ModelCatalog.WHISPER_SMALL_ID)!!.artifacts.single()
         assertEquals("https://keyboard.futo.org/voice-input-english-244.bin", small.url)

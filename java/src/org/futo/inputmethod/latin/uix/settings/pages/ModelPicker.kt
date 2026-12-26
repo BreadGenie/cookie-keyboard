@@ -47,15 +47,16 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.uix.ModelSelection
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE
 import org.futo.inputmethod.latin.uix.VOICE_INPUT_MODEL_ID
 import org.futo.inputmethod.latin.uix.setSettingBlocking
 import org.futo.inputmethod.latin.uix.settings.ScreenTitle
 import org.futo.voiceinput.shared.provisioning.CatalogEntry
 import org.futo.voiceinput.shared.provisioning.CatalogInstallCoordinator
+import org.futo.voiceinput.shared.provisioning.ModelFamily
 import org.futo.voiceinput.shared.provisioning.ModelInstallState
 import org.futo.voiceinput.shared.provisioning.ModelCatalog
 import org.futo.voiceinput.shared.provisioning.ModelPickerPolicy
-import org.futo.voiceinput.shared.provisioning.ParakeetStore
 import org.futo.voiceinput.shared.provisioning.WhisperStore
 import java.util.Locale
 
@@ -134,9 +135,11 @@ fun ModelPickerScreen(navController: NavHostController, setup: Boolean = false) 
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        deleteEntry(context, request.entry)
-                        if (request.entry.id == activeId)
+                        if (request.entry.id == activeId) {
                             context.setSettingBlocking(VOICE_INPUT_MODEL_ID.key, "")
+                            context.setSettingBlocking(VOICE_INPUT_ENGINE.key, VOICE_INPUT_ENGINE.default)
+                        }
+                        deleteEntry(context, request.entry)
                         revision++
                         pending = null
                     }) { Text(stringResource(R.string.model_picker_delete)) }
@@ -325,8 +328,8 @@ private fun ModelRow(
 
 private fun deleteEntry(context: android.content.Context, entry: CatalogEntry) {
     val filesDir = context.filesDir
-    if (entry.id == ModelCatalog.PARAKEET_ID) {
-        ParakeetStore(filesDir).delete()
+    if (entry.family != ModelFamily.Whisper) {
+        entry.sherpaStore(filesDir).delete()
     } else {
         val artifact = entry.artifacts.singleOrNull()
         if (artifact != null && entry.targetFileName != null)

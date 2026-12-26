@@ -29,6 +29,8 @@ class ModelPickerPolicyTest {
     @Test fun selectionMapsToStableEngineAndUninstalledSelectionFallsBackToAsset() {
         assertEquals(RecognitionEngine.Parakeet,
             ModelPickerPolicy.engineFor(ModelCatalog.PARAKEET_ID))
+        assertEquals(RecognitionEngine.CohereTranscribe,
+            ModelPickerPolicy.engineFor(ModelCatalog.COHERE_ID))
         assertEquals(RecognitionEngine.Whisper,
             ModelPickerPolicy.engineFor(ModelCatalog.WHISPER_SMALL_ID))
         assertEquals(RecognitionEngine.Whisper,

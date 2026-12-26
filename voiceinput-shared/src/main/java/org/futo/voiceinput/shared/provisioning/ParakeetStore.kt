@@ -8,18 +8,22 @@ import java.util.zip.ZipInputStream
 import java.security.MessageDigest
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 data class ModelArtifact(val name: String, val url: String, val bytes: Long, val sha256: String)
 
-/** Only a fully verified private staging directory is published. */
+/** Verified multi-file store for sherpa models; [slot] keeps each model in its own directory.
+ * Only a fully verified private staging directory is published. */
 class ParakeetStore(private val filesDir: File, val artifacts: List<ModelArtifact> = PINNED,
-                    private val vocabulary: ModelArtifact? = if(artifacts == PINNED) BPE else null) {
-    val directory = File(filesDir, "sherpa/parakeet")
-    private val staging = File(filesDir, "sherpa/parakeet-download")
-    private val backup = File(filesDir, "sherpa/parakeet-previous")
+                    private val vocabulary: ModelArtifact? = if(artifacts == PINNED) BPE else null,
+                    slot: String = "parakeet") {
+    val directory = File(filesDir, "sherpa/$slot")
+    private val staging = File(filesDir, "sherpa/$slot-download")
+    private val backup = File(filesDir, "sherpa/$slot-previous")
     val totalBytes: Long get() = artifacts.sumOf { it.bytes }
+    private val owner get() = owners.getOrPut(directory.absolutePath) { ReentrantLock() }
     private val identity get() = artifacts.joinToString("\n") { "${it.name}:${it.bytes}:${it.sha256}" }
     private fun hasVerifiedInstall(): Boolean {
         val marker = File(directory, "ready")
@@ -68,7 +72,7 @@ class ParakeetStore(private val filesDir: File, val artifacts: List<ModelArtifac
     }
     fun delete() = owner.withLock {
         File(directory, "ready").delete()
-        check(directory.deleteRecursively() && staging.deleteRecursively() && backup.deleteRecursively()) { "Could not delete Parakeet files" }
+        check(directory.deleteRecursively() && staging.deleteRecursively() && backup.deleteRecursively()) { "Could not delete model files" }
     }
     /**
      * Each opener is consumed once; names from providers are deliberately not
@@ -165,7 +169,8 @@ class ParakeetStore(private val filesDir: File, val artifacts: List<ModelArtifac
         }
     }
     companion object {
-        private val owner = ReentrantLock()
+        // One lock per install directory: verifying one model must not block another.
+        private val owners = ConcurrentHashMap<String, ReentrantLock>()
         val BPE = ModelArtifact("bpe.vocab", "derived:tokens.txt", 10494L,
             "2fe7119efddd0052e9ffe4b077553f77c834e429dda3af47686cbaa72ed08a80")
         fun deriveVocabulary(tokens: String): ByteArray = tokens.lineSequence()

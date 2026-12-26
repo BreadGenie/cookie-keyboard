@@ -51,13 +51,17 @@ internal class WhisperFinalRecognizer(
 internal fun createFinalRecognizer(
     engine: RecognitionEngine,
     sherpa: (() -> FinalRecognizer)? = null,
+    cohere: (() -> FinalRecognizer)? = null,
     whisper: () -> FinalRecognizer
 ): FinalRecognizer = when (engine) {
     RecognitionEngine.Whisper -> whisper()
-    else -> sherpa?.takeIf { engine == RecognitionEngine.Parakeet }?.invoke() ?: object : FinalRecognizer {
-        override suspend fun preload(): Unit = throw InvalidModelException()
-        override suspend fun recognize(samples: FloatArray, callback: ModelInferenceCallback): String =
-            throw InvalidModelException()
-        override fun cancel(preserveFastResidency: Boolean) = Unit
-    }
+    RecognitionEngine.Parakeet -> sherpa?.invoke() ?: UnavailableRecognizer
+    RecognitionEngine.CohereTranscribe -> cohere?.invoke() ?: UnavailableRecognizer
+}
+
+private object UnavailableRecognizer : FinalRecognizer {
+    override suspend fun preload(): Unit = throw InvalidModelException()
+    override suspend fun recognize(samples: FloatArray, callback: ModelInferenceCallback): String =
+        throw InvalidModelException()
+    override fun cancel(preserveFastResidency: Boolean) = Unit
 }

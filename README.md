@@ -86,7 +86,11 @@ git submodule update --init --recursive
 
 ### Debug build (CPU default)
 
+Every build needs the pinned sherpa-onnx JNI library in `.cache/`. Build it once
+(see `tools/sherpa/README.md` for requirements):
+
 ```sh
+python3 tools/sherpa/build-native.py
 ./gradlew assembleUnstableDebug
 ```
 

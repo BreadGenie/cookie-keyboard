@@ -176,8 +176,8 @@ class CatalogInstallCoordinator private constructor(private val context: Context
     private fun finalize(entry: CatalogEntry, replace: Boolean, total: Long) {
         try {
             when (entry.family) {
-                ModelFamily.Parakeet -> {
-                    val store = entry.parakeetStore(context.filesDir)
+                ModelFamily.Parakeet, ModelFamily.Cohere -> {
+                    val store = entry.sherpaStore(context.filesDir)
                     val sources = entry.artifacts.map<CatalogArtifact, () -> java.io.InputStream> { artifact ->
                         val file = downloaded(entry, artifact)
                         if (!file.isFile) throw IOException("Missing downloaded ${artifact.name}")

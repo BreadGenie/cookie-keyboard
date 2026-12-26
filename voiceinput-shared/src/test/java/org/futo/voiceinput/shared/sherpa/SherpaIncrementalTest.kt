@@ -58,6 +58,30 @@ class SherpaIncrementalTest {
         repeat(6000) { silence.feed(FloatArray(1600)) }
         assertEquals("", silence.finish())
     }
+    @Test fun withoutTimestampsForcedCutsDecodeEverySampleExactlyOnce() {
+        val size = 50 * 16000
+        val audio = FloatArray(size) { (it % 97) / 100f }
+        val seen = mutableListOf<FloatArray>()
+        val decoder = SherpaIncremental({ 0.9f }, { pcm, _ ->
+            seen.add(pcm.copyOf()); SherpaTokens(arrayOf(" ignored"), floatArrayOf(), " part${seen.size} ")
+        }, timestamps = false)
+        audio.asList().chunked(16000).forEach { decoder.feed(it.toFloatArray()) }
+        assertEquals("part1 part2 part3", decoder.finish())
+        assertEquals(size, seen.sumOf { it.size })
+        assertArrayEquals(audio, seen.reduce { a, b -> a + b }, 0f)
+    }
+    @Test fun withoutTimestampsPaddingLeftByAForcedCutIsNotDecoded() {
+        for (speechFrames in 615..624) { // Speech ends just before the 20 s ceiling.
+            var frame = 0
+            var calls = 0
+            val decoder = SherpaIncremental({ if (frame++ < speechFrames) 0.9f else 0f }, { _, _ ->
+                calls++; SherpaTokens(arrayOf(), floatArrayOf(), "part")
+            }, timestamps = false)
+            repeat(speechFrames + 40) { decoder.feed(FloatArray(512)) }
+            decoder.finish()
+            assertEquals("$speechFrames", 1, calls)
+        }
+    }
     @Test fun showsClosedSpeechDuringRecordingAndIncludesUnfinishedTailOnStop() {
         var frame = 0
         var windows = 0

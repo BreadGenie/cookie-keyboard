@@ -163,6 +163,12 @@ private val visibilityCheckWhisper = @Composable {
         currentBuiltInVoiceEngine() == org.futo.voiceinput.shared.RecognitionEngine.Whisper
 }
 
+/** Cohere Transcribe cannot use the personal dictionary. */
+private val visibilityCheckPersonalDictionary = @Composable {
+    visibilityCheckNotSystemVoiceInput() &&
+        currentBuiltInVoiceEngine() != org.futo.voiceinput.shared.RecognitionEngine.CohereTranscribe
+}
+
 private val visibilityCheckSegmentPreview = @Composable {
     val engine = currentBuiltInVoiceEngine()
     visibilityCheckNotSystemVoiceInput() &&
@@ -277,7 +283,7 @@ val VoiceInputMenu = UserSettingsMenu(
             title = R.string.voice_input_settings_use_personal_dict,
             subtitle = R.string.parakeet_personal_dictionary_subtitle,
             setting = USE_PERSONAL_DICT
-        ).copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
+        ).copy(visibilityCheck = visibilityCheckPersonalDictionary),
 
         userSettingToggleDataStore(
             title = R.string.voice_input_settings_suppress_symbols,

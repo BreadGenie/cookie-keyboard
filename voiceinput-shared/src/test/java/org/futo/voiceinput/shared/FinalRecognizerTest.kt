@@ -45,6 +45,13 @@ class FinalRecognizerTest {
             recognizer.cancel()
         }
     }
+    @Test fun eachSherpaEngineUsesOnlyItsOwnRecognizer() {
+        val other = object : FinalRecognizer by fake {}
+        assertSame(fake, createFinalRecognizer(RecognitionEngine.CohereTranscribe,
+            sherpa = { error("Parakeet") }, cohere = { fake }) { error("Whisper") })
+        assertSame(other, createFinalRecognizer(RecognitionEngine.Parakeet,
+            sherpa = { other }, cohere = { error("Cohere") }) { error("Whisper") })
+    }
     @Test fun verifiedReadyDefaultAndExplicitChoicesAreResolvedIndependently() {
         assertEquals(RecognitionEngine.Parakeet, RecognitionEngine.fromPreference(null, true))
         assertEquals(RecognitionEngine.Parakeet, RecognitionEngine.fromPreference("", true))

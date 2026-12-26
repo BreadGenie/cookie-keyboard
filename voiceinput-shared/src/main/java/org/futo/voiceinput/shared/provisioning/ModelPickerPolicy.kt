@@ -29,6 +29,7 @@ object ModelPickerPolicy {
     fun engineFor(id: String?, fallback: RecognitionEngine = RecognitionEngine.Whisper): RecognitionEngine =
         when (id) {
             ModelCatalog.PARAKEET_ID -> RecognitionEngine.Parakeet
+            ModelCatalog.COHERE_ID -> RecognitionEngine.CohereTranscribe
             else -> if (ModelCatalog.byId(id)?.family == ModelFamily.Whisper)
                 RecognitionEngine.Whisper else fallback
         }

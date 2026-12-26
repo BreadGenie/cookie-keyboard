@@ -129,7 +129,8 @@ class AudioRecognizer(
     private var recorder: AudioRecord? = null
 
     private val recognizer = createFinalRecognizer(settings.modelRunConfiguration.engine,
-        sherpa = { org.futo.voiceinput.shared.provisioning.ProvisionedParakeetRecognizer(context) { (settings.personalDictionary?.invoke() ?: settings.decodingConfiguration.glossary).toList() } }) {
+        sherpa = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.parakeet(context) { (settings.personalDictionary?.invoke() ?: settings.decodingConfiguration.glossary).toList() } },
+        cohere = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.cohere(context) }) {
         WhisperFinalRecognizer(MultiModelRunner(modelManager), settings.modelRunConfiguration,
             settings.decodingConfiguration)
     }

@@ -27,6 +27,12 @@ class ParakeetStoreTest {
         } }
         return listOf({ ByteArrayInputStream(out.toByteArray()) })
     }
+    @Test fun slotsNeverShareOrDeleteEachOthersFiles() = fixture { root, parakeet ->
+        val cohere = ParakeetStore(root, pins, null, "cohere")
+        parakeet.importFiles(sources(contents)); cohere.importFiles(sources(contents))
+        parakeet.delete()
+        assertFalse(parakeet.isReady()); assertTrue(cohere.isReady())
+    }
     private fun failure(store: ParakeetStore, sources: List<() -> InputStream>): String {
         try { store.importFiles(sources); fail("Expected failure") } catch(e: IOException) {
             assertFalse(store.isReady()); assertFalse(File(store.directory, "ready").exists()); return e.message!!

@@ -45,7 +45,8 @@ object ModelSelection {
         saved?.takeIf { it in installed }?.let { return it }
         return when (effectiveEngine(context, ModelCatalog.PARAKEET_ID in installed)) {
             RecognitionEngine.Parakeet -> ModelCatalog.PARAKEET_ID.takeIf { it in installed }
-            else -> if (LEGACY_IMPORTED_ID in installed) LEGACY_IMPORTED_ID
+            RecognitionEngine.CohereTranscribe -> ModelCatalog.COHERE_ID.takeIf { it in installed }
+            RecognitionEngine.Whisper -> if (LEGACY_IMPORTED_ID in installed) LEGACY_IMPORTED_ID
                     else ModelCatalog.WHISPER_TINY_ID
         }
     }
@@ -65,10 +66,10 @@ object ModelSelection {
         context.setSettingBlocking(VOICE_INPUT_MODEL_FILE.key, "")
     }
 
-    /** Loader for the active Whisper path; Parakeet gets a non-null placeholder. */
+    /** Loader for the active Whisper path; sherpa engines get a non-null placeholder. */
     fun resolveModel(context: Context, locales: List<Locale>, engine: RecognitionEngine): ModelLoader? {
         val locale = locales.firstOrNull() ?: Locale.ROOT
-        if (engine == RecognitionEngine.Parakeet) {
+        if (engine != RecognitionEngine.Whisper) {
             return ResourceHelper.tryFindingVoiceInputModelForLocale(context, locale)
                 ?: BUILTIN_ENGLISH_MODEL
         }

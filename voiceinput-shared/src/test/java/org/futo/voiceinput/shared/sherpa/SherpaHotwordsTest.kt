@@ -68,7 +68,7 @@ class SherpaHotwordsTest {
         try {
             listOf("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt", "silero_vad.onnx", "bpe.vocab")
                 .forEach { File(dir, it).writeText("fixture") }
-            val config = SherpaModels.config(dir)
+            val config = SherpaModels.config(SherpaModels.PARAKEET, dir)
             assertEquals("modified_beam_search", config.decodingMethod)
             assertEquals(4, config.maxActivePaths); assertEquals(2.0f, config.hotwordsScore)
             assertEquals("", config.hotwordsFile); assertEquals("bpe", config.modelConfig.modelingUnit)

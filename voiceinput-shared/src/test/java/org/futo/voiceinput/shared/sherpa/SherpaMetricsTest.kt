@@ -18,6 +18,8 @@ class SherpaMetricsTest {
         assertEquals("phase=recording_decode engine=parakeet cold_model_load_ms=123 windows=0 decode_ms=0 asr_sampled_peak_pss_kb=200 tail_decode_ms=0 windows_during_recording=0 backend=cpu",
             sherpaDiagnostic(SherpaSession.STOP, metrics.values()))
         assertTrue(sherpaDiagnostic(SherpaSession.LOAD, metrics.values()).startsWith("phase=model_load engine=parakeet"))
+        assertTrue(sherpaDiagnostic(SherpaSession.STOP, metrics.values(), SherpaModels.COHERE)
+            .startsWith("phase=recording_decode engine=" + org.futo.voiceinput.shared.RecognitionEngine.CohereTranscribe.preferenceValue + " "))
     }
     @Test fun unavailablePssDoesNotFailRecognitionAndFailedWindowIsNotSuccessful() {
         var time = 0L
