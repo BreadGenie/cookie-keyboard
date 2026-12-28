@@ -705,6 +705,7 @@ class AudioRecognizer(
         val floatArray = floatSamples.array().sliceArray(0 until floatSamples.position())
 
         yield()
+        val engineStartedAt = android.os.SystemClock.elapsedRealtime()
         val outputText = try {
              (streaming?.finish(runnerCallback) ?: recognizer.recognize(floatArray, runnerCallback)).trim()
         } catch (e: InvalidModelException) {
@@ -720,7 +721,9 @@ class AudioRecognizer(
             return
         }
 
+        val engineFinishedAt = android.os.SystemClock.elapsedRealtime()
         // stop_to_result is measured before editor commit; it is not a commit metric.
+        // before_engine_ms covers ending capture and any wait for the model to load.
         val requested = when {
             streaming != null -> "cpu"
             settings.modelRunConfiguration.fastDictation && settings.modelRunConfiguration.experimentalOpenCl -> "fast"
@@ -728,7 +731,7 @@ class AudioRecognizer(
             else -> "stock"
         }
         org.futo.voiceinput.shared.opencl.OpenClDiagnostics.record(context,
-            "phase=stop_to_result engine=${settings.modelRunConfiguration.engine.preferenceValue} ${if(streaming != null) "backend=cpu" else "backend_requested=$requested"} elapsed_ms=${android.os.SystemClock.elapsedRealtime()-stoppedAt} audio_ms=${capturedSamples()/16}")
+            "phase=stop_to_result engine=${settings.modelRunConfiguration.engine.preferenceValue} ${if(streaming != null) "backend=cpu" else "backend_requested=$requested"} elapsed_ms=${engineFinishedAt-stoppedAt} before_engine_ms=${engineStartedAt-stoppedAt} engine_ms=${engineFinishedAt-engineStartedAt} audio_ms=${capturedSamples()/16}")
         val text = when {
             isBlankResult(outputText) -> ""
             else -> outputText

@@ -20,7 +20,7 @@ class SherpaService : Service() {
     private val busy = AtomicBoolean()
     private val poisoned = AtomicBoolean()
     private val metrics = SherpaMetrics(SystemClock::elapsedRealtime) {
-        Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss.toLong()
+        File("/proc/self/status").useLines(block = ::peakRssKb)
     }
     private val worker = SherpaWorker { kind, path, threads ->
         val directory = File(path).canonicalFile
@@ -70,10 +70,7 @@ class SherpaService : Service() {
                     check(!poisoned.get()); result
                 }.get()
                 reply!!.writeNoException(); reply.writeLong(generation); reply.writeLong(seq); reply.writeString(text)
-                if(code == LOAD || code == STOP) {
-                    metrics.sample()
-                    reply.writeLongArray(metrics.values())
-                }
+                if(code == LOAD || code == STOP) reply.writeLongArray(metrics.values())
                 busy.set(false)
                 return true
             } catch(_: Throwable) {

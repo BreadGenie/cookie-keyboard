@@ -28,6 +28,9 @@ export ANDROID_HOME=/path/to/android-sdk
 python3 tools/sherpa/build-native.py
 ```
 
+The pin matches only when the SDK is at `/home/t3code/.local/share/cookie-android/sdk`: the
+NDK path is in the debug info, which the linker hashes into the build ID.
+
 The library lands in `.cache/`. Every Gradle build runs `prepare.py`, which checks it and
 the AAR against their SHA-256 pins. `check-apk.py <apk>` checks the packaged result.
 
