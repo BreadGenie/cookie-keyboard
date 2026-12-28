@@ -3,6 +3,15 @@ package org.futo.voiceinput.shared.sherpa
 import com.k2fsa.sherpa.onnx.*
 import java.io.File
 
+/** CPU threads for the model itself; voice activity detection always uses one. */
+object SherpaThreads {
+    const val DEFAULT = 4
+    val OPTIONS = listOf(2, 3, 4, 5, 6, 8)
+    /** A saved value from another build never reaches native code. */
+    fun fromPreference(value: Int): Int = if (value in OPTIONS) value else DEFAULT
+    internal fun validate(value: Int): Int { require(value in OPTIONS); return value }
+}
+
 /** Only this factory knows model-specific configuration. Called exclusively in :asr. */
 internal interface SherpaEngine {
     fun setHotwords(hotwords: String) { require(hotwords.isEmpty()) }
@@ -25,32 +34,34 @@ internal object SherpaModels {
         }
         return names.map { File(directory, it).also { f -> require(f.isFile && f.length() > 0) } }
     }
-    fun load(kind: String, directory: File, metrics: SherpaMetrics): SherpaEngine {
+    fun load(kind: String, directory: File, metrics: SherpaMetrics, threads: Int = SherpaThreads.DEFAULT): SherpaEngine {
         files(kind, directory)
-        val recognizer = OfflineRecognizer(config = config(kind, directory))
+        val recognizer = OfflineRecognizer(config = config(kind, directory, threads))
         return engine(kind, recognizer, directory, metrics)
     }
-    fun config(kind: String, directory: File): OfflineRecognizerConfig =
-        if (kind == COHERE) cohereConfig(directory) else parakeetConfig(directory)
+    fun config(kind: String, directory: File, threads: Int = SherpaThreads.DEFAULT): OfflineRecognizerConfig {
+        SherpaThreads.validate(threads)
+        return if (kind == COHERE) cohereConfig(directory, threads) else parakeetConfig(directory, threads)
+    }
     /** The runtime supports greedy search only, sets its own 128-bin features, and needs an explicit language. */
-    private fun cohereConfig(directory: File): OfflineRecognizerConfig {
+    private fun cohereConfig(directory: File, threads: Int): OfflineRecognizerConfig {
         val (encoder, decoder, tokens) = files(COHERE, directory)
         return OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OfflineModelConfig(
                 cohereTranscribe = OfflineCohereTranscribeModelConfig(
                     encoder = encoder.path, decoder = decoder.path, language = "en"),
-                tokens = tokens.path, numThreads = 4, debug = false, provider = "cpu"),
+                tokens = tokens.path, numThreads = threads, debug = false, provider = "cpu"),
             decodingMethod = "greedy_search")
     }
-    private fun parakeetConfig(directory: File): OfflineRecognizerConfig {
+    private fun parakeetConfig(directory: File, threads: Int): OfflineRecognizerConfig {
         val (encoder, decoder, joiner, tokens) = files(PARAKEET, directory)
         return OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OfflineModelConfig(
                 transducer = OfflineTransducerModelConfig(encoder = encoder.path, decoder = decoder.path, joiner = joiner.path),
                 modelingUnit = "bpe", bpeVocab = File(directory, "bpe.vocab").path,
-                tokens = tokens.path, numThreads = 4, debug = false, provider = "cpu", modelType = "nemo_transducer"),
+                tokens = tokens.path, numThreads = threads, debug = false, provider = "cpu", modelType = "nemo_transducer"),
             decodingMethod = "modified_beam_search", maxActivePaths = 4, hotwordsScore = 2.0f, hotwordsFile = "")
     }
     private fun engine(kind: String, recognizer: OfflineRecognizer, directory: File, metrics: SherpaMetrics): SherpaEngine {

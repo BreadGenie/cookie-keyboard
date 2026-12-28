@@ -79,6 +79,7 @@ import org.futo.inputmethod.latin.uix.PersistentActionState
 import org.futo.inputmethod.latin.uix.SEGMENT_PREVIEW
 import org.futo.inputmethod.latin.uix.USE_PERSONAL_DICT
 import org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_THREADS
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.setSetting
 import org.futo.inputmethod.latin.uix.settings.SettingsActivity
@@ -93,6 +94,7 @@ import org.futo.voiceinput.shared.RecognizerViewListener
 import org.futo.voiceinput.shared.RecognizerViewSettings
 import org.futo.voiceinput.shared.RecordingSettings
 import org.futo.voiceinput.shared.SoundPlayer
+import org.futo.voiceinput.shared.sherpa.SherpaThreads
 import org.futo.voiceinput.shared.types.MagnitudeState
 import org.futo.voiceinput.shared.types.Language
 import org.futo.voiceinput.shared.types.ModelLoader
@@ -220,7 +222,8 @@ private class VoiceInputActionWindow(
                 stopOnSilence = stopOnSilence,
                 trigger = { dictationTrigger }
             ),
-            segmentPreview = segmentPreview
+            segmentPreview = segmentPreview,
+            sherpaThreads = SherpaThreads.fromPreference(context.getSetting(VOICE_INPUT_THREADS))
         )
     }
 

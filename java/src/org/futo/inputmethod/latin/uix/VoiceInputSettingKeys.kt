@@ -99,6 +99,12 @@ val VOICE_INPUT_ENGINE = SettingsKey(
     default = ""
 )
 
+// CPU threads for Parakeet and Cohere Transcribe; a change reloads the model.
+val VOICE_INPUT_THREADS = SettingsKey(
+    key = androidx.datastore.preferences.core.intPreferencesKey("voice_input_threads"),
+    default = org.futo.voiceinput.shared.sherpa.SherpaThreads.DEFAULT
+)
+
 // Curated model picker selection. Empty keeps the legacy locale-based import and
 // engine resolution; a saved id is honored only while its model is verified ready.
 val VOICE_INPUT_MODEL_ID = SettingsKey(

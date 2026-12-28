@@ -1,0 +1,261 @@
+diff --git a/sherpa-onnx/csrc/offline-cohere-transcribe-greedy-search-decoder.cc b/sherpa-onnx/csrc/offline-cohere-transcribe-greedy-search-decoder.cc
+index 1c86ea4..56bc5a2 100644
+--- a/sherpa-onnx/csrc/offline-cohere-transcribe-greedy-search-decoder.cc
++++ b/sherpa-onnx/csrc/offline-cohere-transcribe-greedy-search-decoder.cc
+@@ -40,7 +40,26 @@ OfflineCohereTranscribeGreedySearchDecoder::Decode(
+   Ort::Value offset =
+       Ort::Value::CreateTensor<int64_t>(memory_info, &offset_v, 1, nullptr, 0);
+ 
+-  auto self_kv_cache = model_->GetInitialSelfKVCache();
++  int32_t max_seq_len = model_->GetMaxSeqLen();
++
++  int32_t num_possible_tokens = 0;
++  if (model_->IsV2()) {
++    // v2 can emit more than 6 tokens per second on dense speech; also make
++    // sure very short clips still get enough steps. The old 6 tok/s cap is
++    // kept for v1 so its output does not change.
++    num_possible_tokens = std::max<int32_t>(
++        32, static_cast<int32_t>(num_feature_frames / 100.0 * 12));
++    num_possible_tokens = std::min<int32_t>(
++        num_possible_tokens, max_seq_len - static_cast<int32_t>(prompt.size()));
++  } else {
++    // assume at most 6 tokens per second
++    num_possible_tokens = num_feature_frames / 100.0 * 6;
++    num_possible_tokens = std::min<int32_t>(num_possible_tokens, max_seq_len);
++  }
++
++  // The prompt and every decoded token take one cache position each.
++  auto self_kv_cache = model_->GetInitialSelfKVCache(
++      static_cast<int32_t>(prompt.size()) + num_possible_tokens);
+ 
+   auto decoder_out =
+       model_->ForwardDecoder(std::move(tokens), std::move(self_kv_cache.first),
+@@ -53,8 +72,6 @@ OfflineCohereTranscribeGreedySearchDecoder::Decode(
+       std::get<0>(decoder_out).GetTensorTypeAndShapeInfo().GetShape();
+   int32_t vocab_size = logits_shape[2];
+ 
+-  int32_t max_seq_len = model_->GetMaxSeqLen();
+-
+   const float *p_logits = std::get<0>(decoder_out).GetTensorData<float>();
+   const float *p_start = p_logits + (logits_shape[1] - 1) * vocab_size;
+ 
+@@ -62,21 +79,6 @@ OfflineCohereTranscribeGreedySearchDecoder::Decode(
+ 
+   std::vector<int32_t> predicted_tokens;
+ 
+-  int32_t num_possible_tokens = 0;
+-  if (model_->IsV2()) {
+-    // v2 can emit more than 6 tokens per second on dense speech; also make
+-    // sure very short clips still get enough steps. The old 6 tok/s cap is
+-    // kept for v1 so its output does not change.
+-    num_possible_tokens = std::max<int32_t>(
+-        32, static_cast<int32_t>(num_feature_frames / 100.0 * 12));
+-    num_possible_tokens = std::min<int32_t>(
+-        num_possible_tokens, max_seq_len - static_cast<int32_t>(prompt.size()));
+-  } else {
+-    // assume at most 6 tokens per second
+-    num_possible_tokens = num_feature_frames / 100.0 * 6;
+-    num_possible_tokens = std::min<int32_t>(num_possible_tokens, max_seq_len);
+-  }
+-
+   token_shape = {1, 1};
+ 
+   tokens = Ort::Value::CreateTensor(memory_info, &max_token_id, 1,
+diff --git a/sherpa-onnx/csrc/offline-cohere-transcribe-model.cc b/sherpa-onnx/csrc/offline-cohere-transcribe-model.cc
+index 0708193..3f4b32d 100644
+--- a/sherpa-onnx/csrc/offline-cohere-transcribe-model.cc
++++ b/sherpa-onnx/csrc/offline-cohere-transcribe-model.cc
+@@ -4,8 +4,15 @@
+ 
+ #include "sherpa-onnx/csrc/offline-cohere-transcribe-model.h"
+ 
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
+ #include <algorithm>
++#include <array>
+ #include <cmath>
++#include <cstring>
+ #include <memory>
+ #include <string>
+ #include <tuple>
+@@ -37,6 +44,78 @@ static inline bool IsCudaProvider(const std::string &provider) {
+   return Contains(provider, "cuda");
+ }
+ 
++// Cookie patch: the v2 export fixes the self KV cache at 1024 positions, and the
++// decoder copies all of it for every token. The graph itself works with any
++// length; only the declared input/output shapes pin it. This maps the decoder
++// privately and turns that dimension into a symbolic one, in memory only.
++class RelaxedCohereDecoder {
++ public:
++  static constexpr int32_t kCacheLen = 1024;
++
++  explicit RelaxedCohereDecoder(const std::string &filename) {
++    int fd = open(filename.c_str(), O_RDONLY | O_CLOEXEC);
++    if (fd < 0) return;
++    struct stat st;
++    if (fstat(fd, &st) == 0 && st.st_size > 0) {
++      void *p = mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE,
++                     fd, 0);
++      if (p != MAP_FAILED) {
++        data_ = static_cast<uint8_t *>(p);
++        size_ = st.st_size;
++      }
++    }
++    close(fd);
++    if (data_) Relax();
++  }
++
++  ~RelaxedCohereDecoder() {
++    if (data_) munmap(data_, size_);
++  }
++
++  RelaxedCohereDecoder(const RelaxedCohereDecoder &) = delete;
++  RelaxedCohereDecoder &operator=(const RelaxedCohereDecoder &) = delete;
++
++  // False for any other export; the caller then loads the file unchanged.
++  bool Ok() const { return ok_; }
++  const void *Data() const { return data_; }
++  size_t Size() const { return size_; }
++
++ private:
++  void Relax() {
++    // Serialized onnx.TensorShapeProto [4, "batch", 4, 1024, 128].
++    static constexpr uint8_t kShape[] = {
++        0x0a, 0x02, 0x08, 0x04,                                // 4
++        0x0a, 0x07, 0x12, 0x05, 'b',  'a',  't',  'c',  'h',   // "batch"
++        0x0a, 0x02, 0x08, 0x04,                                // 4
++        0x0a, 0x03, 0x08, 0x80, 0x08,                          // 1024
++        0x0a, 0x03, 0x08, 0x80, 0x01};                         // 128
++    // dim_value: 1024 -> dim_param: "C", which has the same encoded length.
++    static constexpr uint8_t kSymbol[] = {0x12, 0x01, 'C'};
++    constexpr size_t kSymbolOffset = 19;
++    // Graph inputs and outputs are serialized after the weights.
++    constexpr size_t kTail = 1 << 20;
++
++    uint8_t *end = data_ + size_;
++    uint8_t *begin = size_ > kTail ? end - kTail : data_;
++    std::vector<uint8_t *> found;
++    for (uint8_t *p = begin;; p += sizeof(kShape)) {
++      p = std::search(p, end, std::begin(kShape), std::end(kShape));
++      if (p == end) break;
++      found.push_back(p);
++    }
++    // Keys and values, each as one input and one output.
++    if (found.size() != 4) return;
++    for (uint8_t *p : found) {
++      memcpy(p + kSymbolOffset, kSymbol, sizeof(kSymbol));
++    }
++    ok_ = true;
++  }
++
++  uint8_t *data_ = nullptr;
++  size_t size_ = 0;
++  bool ok_ = false;
++};
++
+ }  // namespace
+ 
+ class OfflineCohereTranscribeModel::Impl {
+@@ -54,9 +133,19 @@ class OfflineCohereTranscribeModel::Impl {
+         sess_opts_);
+     InitEncoder(nullptr, 0);
+ 
+-    decoder_sess_ = std::make_unique<Ort::Session>(
+-        env_, SHERPA_ONNX_TO_ORT_PATH(config.cohere_transcribe.decoder),
+-        sess_opts_);
++    {
++      RelaxedCohereDecoder decoder(config.cohere_transcribe.decoder);
++      if (decoder.Ok()) {
++        // ONNX Runtime copies what it needs before the mapping goes away.
++        decoder_sess_ = std::make_unique<Ort::Session>(
++            env_, decoder.Data(), decoder.Size(), sess_opts_);
++      } else {
++        SHERPA_ONNX_LOGE("Cohere decoder: using the full-size self KV cache");
++        decoder_sess_ = std::make_unique<Ort::Session>(
++            env_, SHERPA_ONNX_TO_ORT_PATH(config.cohere_transcribe.decoder),
++            sess_opts_);
++      }
++    }
+     InitDecoder(nullptr, 0);
+ 
+     InitCudaIOBinding();
+@@ -146,8 +235,28 @@ class OfflineCohereTranscribeModel::Impl {
+         std::move(decoder_out[2])};
+   }
+ 
+-  std::pair<Ort::Value, Ort::Value> GetInitialSelfKVCache() {
+-    return {View(&n_layer_self_k_cache_), View(&n_layer_self_v_cache_)};
++  std::pair<Ort::Value, Ort::Value> GetInitialSelfKVCache(
++      int32_t num_positions) {
++    if (!is_dynamic_cache_) {
++      return {View(&n_layer_self_k_cache_), View(&n_layer_self_v_cache_)};
++    }
++
++    // Few distinct shapes let ONNX Runtime reuse its memory plans.
++    constexpr int32_t kStep = 32;
++    int32_t len = (num_positions + kStep - 1) / kStep * kStep;
++    len = std::min(std::max(len, kStep), max_seq_len_);
++
++    // The caches are all zeros, so any leading part is a valid smaller cache.
++    std::array<int64_t, 5> shape{num_layers_, 1, num_heads_, len, head_dim_};
++    size_t n = static_cast<size_t>(num_layers_) * num_heads_ * len * head_dim_;
++    return {Ort::Value::CreateTensor<float>(
++                cpu_mem_info_,
++                n_layer_self_k_cache_.GetTensorMutableData<float>(), n,
++                shape.data(), shape.size()),
++            Ort::Value::CreateTensor<float>(
++                cpu_mem_info_,
++                n_layer_self_v_cache_.GetTensorMutableData<float>(), n,
++                shape.data(), shape.size())};
+   }
+ 
+   OrtAllocator *Allocator() { return allocator_; }
+@@ -260,7 +369,9 @@ class OfflineCohereTranscribeModel::Impl {
+     }
+ 
+     num_heads_ = shape[2];
+-    max_seq_len_ = shape[3];
++    is_dynamic_cache_ = shape[3] <= 0;
++    max_seq_len_ =
++        is_dynamic_cache_ ? RelaxedCohereDecoder::kCacheLen : shape[3];
+     head_dim_ = shape[4] > 0 ? shape[4] : (hidden_size_ / num_heads_);
+ 
+     if (config_.debug) {
+@@ -337,6 +448,7 @@ class OfflineCohereTranscribeModel::Impl {
+   int32_t head_dim_ = 0;
+   int32_t vocab_size_ = 0;
+   bool is_v2_ = false;
++  bool is_dynamic_cache_ = false;
+ 
+   Ort::Value n_layer_self_k_cache_{nullptr};
+   Ort::Value n_layer_self_v_cache_{nullptr};
+@@ -372,8 +484,9 @@ OfflineCohereTranscribeModel::ForwardDecoder(Ort::Value tokens,
+ }
+ 
+ std::pair<Ort::Value, Ort::Value>
+-OfflineCohereTranscribeModel::GetInitialSelfKVCache() const {
+-  return impl_->GetInitialSelfKVCache();
++OfflineCohereTranscribeModel::GetInitialSelfKVCache(
++    int32_t num_positions) const {
++  return impl_->GetInitialSelfKVCache(num_positions);
+ }
+ 
+ OrtAllocator *OfflineCohereTranscribeModel::Allocator() const {
+diff --git a/sherpa-onnx/csrc/offline-cohere-transcribe-model.h b/sherpa-onnx/csrc/offline-cohere-transcribe-model.h
+index fc37c80..1f06982 100644
+--- a/sherpa-onnx/csrc/offline-cohere-transcribe-model.h
++++ b/sherpa-onnx/csrc/offline-cohere-transcribe-model.h
+@@ -79,7 +79,8 @@ class OfflineCohereTranscribeModel {
+    *  - n_layer_self_v_cache A 5-D tensor of shape
+    *                         (n_text_layer, N, n_audio_ctx, n_text_state).
+    */
+-  std::pair<Ort::Value, Ort::Value> GetInitialSelfKVCache() const;
++  std::pair<Ort::Value, Ort::Value> GetInitialSelfKVCache(
++      int32_t num_positions) const;
+ 
+   /** Return an allocator for allocating memory
+    */

@@ -5,12 +5,18 @@ Cookie runs Parakeet and Cohere Transcribe through sherpa-onnx.
 | Part | Source |
 | --- | --- |
 | Kotlin classes, `libonnxruntime.so` | official `sherpa-onnx-2.0.4.aar` |
-| `libsherpa-onnx-jni.so` | `build-native.py`, commit `6c0b71b67` |
+| `libsherpa-onnx-jni.so` | `build-native.py`, commit `6c0b71b67` plus `cohere-cache.patch` |
 
 The JNI library is self-built because Cohere Transcribe 2.0 support
 ([#4481](https://github.com/k2-fsa/sherpa-onnx/pull/4481)) was merged after v2.0.4. When a
 later release ships it, pin that AAR in `prepare.py` and `check-apk.py`, and delete
 `build-native.py`.
+
+`cohere-cache.patch` sizes the Cohere decoder's self KV cache to the clip. The export fixes
+it at 1024 positions (16 MB), which ONNX Runtime copies for every token. The patch relaxes
+that dimension in memory while loading; the model file on disk stays as pinned. An export
+with another shape loads unchanged, at the old speed. Keep the patch, or upstream it, before
+moving to a release AAR.
 
 ## Build
 

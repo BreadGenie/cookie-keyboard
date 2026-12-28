@@ -1,14 +1,15 @@
 package org.futo.voiceinput.shared.sherpa
 
 /** Serialized worker state. A factory owns all engine/model-specific knowledge. */
-internal class SherpaWorker(private val factory: (String, String) -> SherpaEngine) {
+internal class SherpaWorker(private val factory: (String, String, Int) -> SherpaEngine) {
     private var engine: SherpaEngine? = null
-    private var model: Pair<String, String>? = null
+    private var model: Triple<String, String, Int>? = null
     private var session: SherpaSession? = null
     private val chunks = ArrayList<FloatArray>()
     private var samples = 0
     private var poisoned = false
-    fun execute(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, pcm: FloatArray?, hotwords: String = ""): String? {
+    fun execute(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, pcm: FloatArray?, hotwords: String = "",
+                threads: Int = SherpaThreads.DEFAULT): String? {
         check(!poisoned)
         try {
             if(op == SherpaSession.LOAD) {
@@ -21,10 +22,10 @@ internal class SherpaWorker(private val factory: (String, String) -> SherpaEngin
             val result = when(op) {
                 SherpaSession.LOAD -> {
                     SherpaHotwords.validate(hotwords)
-                    val identity = checkNotNull(kind) to checkNotNull(path)
+                    val identity = Triple(checkNotNull(kind), checkNotNull(path), threads)
                     if(model != identity) {
                         engine?.close(); engine = null; model = null
-                        engine = factory(kind, path); model = identity
+                        engine = factory(kind, path, threads); model = identity
                     }
                     checkNotNull(engine).setHotwords(hotwords)
                     (engine as? SherpaStreamingEngine)?.begin()

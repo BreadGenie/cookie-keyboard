@@ -6,6 +6,9 @@ support (k2-fsa/sherpa-onnx#4481). The result lands in .cache/, where prepare.py
 it against its pin. Kotlin classes and ONNX Runtime still come from the official v2.0.4
 AAR: the Kotlin and JNI sources are identical between that tag and this commit.
 
+cohere-cache.patch is applied on top. It sizes the Cohere decoder's self KV cache to the
+clip instead of always 1024 positions, which ONNX Runtime copies for every token.
+
 TTS and speaker diarization are not built: Cookie never uses them.
 Requires network access, ANDROID_HOME with the pinned NDK and CMake, and git.
 """
@@ -33,7 +36,8 @@ CACHE = ROOT / '.cache'
 SOURCE = CACHE / 'sherpa-src'
 BUILD = CACHE / 'sherpa-build-arm64'
 RUNTIME = CACHE / ('onnxruntime-android-' + ORT)
-OUTPUT = CACHE / ('libsherpa-onnx-jni-%s.so' % COMMIT[:9])
+PATCH = ROOT / 'tools/sherpa/cohere-cache.patch'
+OUTPUT = CACHE / ('libsherpa-onnx-jni-%s-cookie1.so' % COMMIT[:9])
 
 
 def fail(message):
@@ -63,6 +67,7 @@ run('git', '-C', SOURCE, 'fetch', '-q', '--depth', '1', 'origin', COMMIT)
 run('git', '-C', SOURCE, 'checkout', '-q', '--force', COMMIT)
 if subprocess.check_output(['git', '-C', str(SOURCE), 'status', '--porcelain']).strip():
     fail('%s has local changes; the build must match the pinned commit' % SOURCE)
+run('git', '-C', SOURCE, 'apply', PATCH)
 
 runtime_so = RUNTIME / 'jni/arm64-v8a/libonnxruntime.so'
 archive = CACHE / ('onnxruntime-android-%s.zip' % ORT)

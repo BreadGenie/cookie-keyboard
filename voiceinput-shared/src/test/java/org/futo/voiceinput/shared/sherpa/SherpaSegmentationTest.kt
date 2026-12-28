@@ -133,7 +133,7 @@ class SherpaSegmentationTest {
             }
             override fun close() = Unit
         }
-        val worker = SherpaWorker { _, _ -> engine }
+        val worker = SherpaWorker { _, _, _ -> engine }
         worker.execute(SherpaSession.LOAD, 1, 0, "parakeet", "private", null)
         worker.execute(SherpaSession.FEED, 1, 1, null, null, FloatArray(3))
         var result: String? = null

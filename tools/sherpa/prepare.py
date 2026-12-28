@@ -27,9 +27,9 @@ PINS = {
     'classes.jar': '9a265f3a7f9e3c28aaa2f7922f4725d33b4b0b7e72f565851b841e0333dfd4b3',
     'jni/arm64-v8a/libonnxruntime.so': '33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1',
 }
-NATIVE = ROOT / '.cache/libsherpa-onnx-jni-6c0b71b67.so'
+NATIVE = ROOT / '.cache/libsherpa-onnx-jni-6c0b71b67-cookie1.so'
 NATIVE_NAME = 'jni/arm64-v8a/libsherpa-onnx-jni.so'
-NATIVE_SHA256 = '0366e54e3513bbae78fe5ab90898230ca0317e4aabc6951b52d454435ca6d6fa'
+NATIVE_SHA256 = 'a1e960a49d1ee5653c4f83c2ab8dfca427293babcc9403dd1d7e3400a1e30c18'
 OFFLINE = '--offline' in sys.argv[1:]
 
 
@@ -89,4 +89,4 @@ with zipfile.ZipFile(CACHE) as archive:
         if name not in members:
             fail('pinned member %s is missing from the archive' % name)
         stage(name, archive.read(name), digest)
-print('Verified sherpa-onnx 2.0.4 classes and ONNX Runtime, and the JNI library built from 6c0b71b67')
+print('Verified sherpa-onnx 2.0.4 classes and ONNX Runtime, and the JNI library built from 6c0b71b67 plus cohere-cache.patch')

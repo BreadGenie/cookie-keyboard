@@ -90,9 +90,9 @@ class SherpaHotwordsTest {
             override fun decode(samples: FloatArray): String = error("batch route")
             override fun close() = Unit
         }
-        val worker = SherpaWorker { _, _ -> loads++; engine }
+        val worker = SherpaWorker { _, _, _ -> loads++; engine }
         val transport = object : SherpaTransport {
-            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String) =
+            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int) =
                 worker.execute(op, generation, sequence, kind, path, samples, hotwords)
             override fun cancel() = Unit
         }

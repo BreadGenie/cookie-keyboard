@@ -34,6 +34,7 @@ import org.futo.inputmethod.latin.uix.SYSTEM_VOICE_INPUT_PACKAGE
 import org.futo.inputmethod.latin.uix.USE_PERSONAL_DICT
 import org.futo.inputmethod.latin.uix.USE_SYSTEM_VOICE_INPUT
 import org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_THREADS
 import org.futo.inputmethod.latin.uix.settings.CollapsibleSection
 import org.futo.inputmethod.latin.uix.settings.DropDownPickerSettingItem
 import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
@@ -52,6 +53,7 @@ import org.futo.voiceinput.shared.opencl.OpenClCapabilityGate
 import org.futo.voiceinput.shared.opencl.OpenClDiagnostics
 import org.futo.voiceinput.shared.opencl.OpenClResources
 import org.futo.voiceinput.shared.opencl.OpenClSupport
+import org.futo.voiceinput.shared.sherpa.SherpaThreads
 private val visibilityCheckNotSystemVoiceInput = @Composable {
     useDataStoreValue(USE_SYSTEM_VOICE_INPUT) == false
 }
@@ -366,7 +368,15 @@ val VoiceInputMenu = UserSettingsMenu(
         // report reachable while Parakeet is the effective engine.
         UserSetting(name = R.string.voice_input_opencl_timings, appearsInSearch = false) {
             val context = LocalContext.current
+            val threads = useDataStore(VOICE_INPUT_THREADS)
             CollapsibleSection(stringResource(R.string.voice_settings_diagnostics)) {
+                DropDownPickerSettingItem(
+                    stringResource(R.string.voice_settings_threads),
+                    SherpaThreads.OPTIONS,
+                    SherpaThreads.fromPreference(threads.value),
+                    { threads.setValue(it) },
+                    { it.toString() }
+                )
                 SettingItem(title = stringResource(R.string.voice_input_opencl_timings), onClick = {
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
                         ClipData.newPlainText("Voice timing diagnostics", OpenClDiagnostics.export(context)))

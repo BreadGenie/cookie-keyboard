@@ -28,10 +28,11 @@ internal class SherpaMetrics(private val now: () -> Long, private val pssKb: () 
     fun values() = longArrayOf(coldLoadMs, windows, decodeMs, sampledPeakPssKb, tailDecodeMs, windowsDuringRecording)
 }
 
-internal fun sherpaDiagnostic(op: Int, values: LongArray, kind: String = SherpaModels.PARAKEET): String {
+internal fun sherpaDiagnostic(op: Int, values: LongArray, kind: String = SherpaModels.PARAKEET,
+                              threads: Int = SherpaThreads.DEFAULT): String {
     require(values.size == 6 && values[4] >= 0 && values[5] >= 0 && values[0] >= -1 && values[1] >= 0 && values[2] >= 0 && values[3] >= -1)
     val phase = if (op == SherpaSession.LOAD) "model_load" else {
         require(op == SherpaSession.STOP); "recording_decode"
     }
-    return "phase=$phase engine=$kind cold_model_load_ms=${values[0]} windows=${values[1]} decode_ms=${values[2]} asr_sampled_peak_pss_kb=${values[3]} tail_decode_ms=${values[4]} windows_during_recording=${values[5]} backend=cpu"
+    return "phase=$phase engine=$kind cold_model_load_ms=${values[0]} windows=${values[1]} decode_ms=${values[2]} asr_sampled_peak_pss_kb=${values[3]} tail_decode_ms=${values[4]} windows_during_recording=${values[5]} threads=$threads backend=cpu"
 }

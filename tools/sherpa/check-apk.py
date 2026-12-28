@@ -11,7 +11,7 @@ import zipfile
 
 apk = pathlib.Path(sys.argv[1])
 expected = {
-    'libsherpa-onnx-jni.so': '0366e54e3513bbae78fe5ab90898230ca0317e4aabc6951b52d454435ca6d6fa',
+    'libsherpa-onnx-jni.so': 'a1e960a49d1ee5653c4f83c2ab8dfca427293babcc9403dd1d7e3400a1e30c18',
     'libonnxruntime.so': '33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1',
 }
 report = {'apk': str(apk.resolve()), 'bytes': apk.stat().st_size,

@@ -113,7 +113,9 @@ data class AudioRecognizerSettings(
     val recordingConfiguration: RecordingSettings,
     val personalDictionary: (() -> List<String>)? = null,
     /** Shared, off-by-default opt-in. Only an engine with segment capability emits. */
-    val segmentPreview: Boolean = SegmentPreviewSetting.DEFAULT_ENABLED
+    val segmentPreview: Boolean = SegmentPreviewSetting.DEFAULT_ENABLED,
+    /** CPU threads for Parakeet and Cohere Transcribe. */
+    val sherpaThreads: Int = org.futo.voiceinput.shared.sherpa.SherpaThreads.DEFAULT
 )
 
 class ModelDoesNotExistException(val models: List<ModelLoader>) : Throwable()
@@ -129,8 +131,8 @@ class AudioRecognizer(
     private var recorder: AudioRecord? = null
 
     private val recognizer = createFinalRecognizer(settings.modelRunConfiguration.engine,
-        sherpa = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.parakeet(context) { (settings.personalDictionary?.invoke() ?: settings.decodingConfiguration.glossary).toList() } },
-        cohere = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.cohere(context) }) {
+        sherpa = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.parakeet(context, settings.sherpaThreads) { (settings.personalDictionary?.invoke() ?: settings.decodingConfiguration.glossary).toList() } },
+        cohere = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.cohere(context, settings.sherpaThreads) }) {
         WhisperFinalRecognizer(MultiModelRunner(modelManager), settings.modelRunConfiguration,
             settings.decodingConfiguration)
     }

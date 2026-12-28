@@ -40,7 +40,9 @@ data class RecognizerViewSettings(
     val recordingConfiguration: RecordingSettings,
     val personalDictionary: (() -> List<String>)? = null,
     /** Shared opt-in; delivery to the editor is owned by the host. */
-    val segmentPreview: Boolean = SegmentPreviewSetting.DEFAULT_ENABLED
+    val segmentPreview: Boolean = SegmentPreviewSetting.DEFAULT_ENABLED,
+    /** CPU threads for Parakeet and Cohere Transcribe. */
+    val sherpaThreads: Int = org.futo.voiceinput.shared.sherpa.SherpaThreads.DEFAULT
 )
 
 private val VerboseAnnotations = hashMapOf(
@@ -281,7 +283,8 @@ class RecognizerView(
             decodingConfiguration = settings.decodingConfiguration,
             recordingConfiguration = settings.recordingConfiguration,
             personalDictionary = settings.personalDictionary,
-            segmentPreview = settings.segmentPreview
+            segmentPreview = settings.segmentPreview,
+            sherpaThreads = settings.sherpaThreads
         )
     )
 

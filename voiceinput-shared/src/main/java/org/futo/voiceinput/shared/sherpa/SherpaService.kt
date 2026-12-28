@@ -22,10 +22,10 @@ class SherpaService : Service() {
     private val metrics = SherpaMetrics(SystemClock::elapsedRealtime) {
         Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }.totalPss.toLong()
     }
-    private val worker = SherpaWorker { kind, path ->
+    private val worker = SherpaWorker { kind, path, threads ->
         val directory = File(path).canonicalFile
         check(directory.path.startsWith(filesDir.canonicalPath + File.separator))
-        metrics.coldLoad { SherpaModels.load(kind, directory, metrics) }
+        metrics.coldLoad { SherpaModels.load(kind, directory, metrics, threads) }
     }
     override fun onCreate() {
         super.onCreate()
@@ -56,6 +56,7 @@ class SherpaService : Service() {
                 val kind = if(code == LOAD) checkNotNull(data.readString()) else null
                 val path = if(code == LOAD) checkNotNull(data.readString()) else null
                 val hotwords = if(code == LOAD) SherpaHotwords.validate(checkNotNull(data.readString())) else ""
+                val threads = if(code == LOAD) SherpaThreads.validate(data.readInt()) else SherpaThreads.DEFAULT
                 check(kind == null || kind.length in 1..64)
                 check(path == null || path.length in 1..4096)
                 val pcm = if(code == FEED) {
@@ -65,7 +66,7 @@ class SherpaService : Service() {
                 check(data.dataAvail() == 0)
                 val text = executor.submit<String?> {
                     check(!poisoned.get())
-                    val result = worker.execute(code, generation, seq, kind, path, pcm, hotwords)
+                    val result = worker.execute(code, generation, seq, kind, path, pcm, hotwords, threads)
                     check(!poisoned.get()); result
                 }.get()
                 reply!!.writeNoException(); reply.writeLong(generation); reply.writeLong(seq); reply.writeString(text)
