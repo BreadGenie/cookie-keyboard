@@ -68,7 +68,7 @@ class SherpaHotwordsTest {
         try {
             listOf("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt", "silero_vad.onnx", "bpe.vocab")
                 .forEach { File(dir, it).writeText("fixture") }
-            val config = SherpaModels.config(dir)
+            val config = SherpaModels.config(SherpaModels.PARAKEET, dir)
             assertEquals("modified_beam_search", config.decodingMethod)
             assertEquals(4, config.maxActivePaths); assertEquals(2.0f, config.hotwordsScore)
             assertEquals("", config.hotwordsFile); assertEquals("bpe", config.modelConfig.modelingUnit)
@@ -82,14 +82,17 @@ class SherpaHotwordsTest {
         val engine = object : SherpaStreamingEngine {
             override fun setHotwords(hotwords: String) { active = hotwords }
             override fun begin() = Unit
-            override fun feed(samples: FloatArray) { observed.add(active) }
+            override fun feed(samples: FloatArray): String? {
+                observed.add(active)
+                return null
+            }
             override fun finish(): String { observed.add(active); return "final" }
             override fun decode(samples: FloatArray): String = error("batch route")
             override fun close() = Unit
         }
-        val worker = SherpaWorker { _, _ -> loads++; engine }
+        val worker = SherpaWorker { _, _, _ -> loads++; engine }
         val transport = object : SherpaTransport {
-            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String) =
+            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int) =
                 worker.execute(op, generation, sequence, kind, path, samples, hotwords)
             override fun cancel() = Unit
         }

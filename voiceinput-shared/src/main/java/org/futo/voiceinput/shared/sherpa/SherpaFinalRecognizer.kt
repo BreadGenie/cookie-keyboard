@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicLong
 /** Provisioning supplies an immutable, verified private model directory (ticket 07). */
 class SherpaFinalRecognizer(private val context: Context, private val modelDirectory: File,
                             private val kind: String = "parakeet",
-                            private val glossary: () -> List<String> = { emptyList() }) : StreamingFinalRecognizer {
+                            private val glossary: () -> List<String> = { emptyList() },
+                            private val threads: Int = SherpaThreads.DEFAULT) : StreamingFinalRecognizer {
     companion object { private val generations = AtomicLong(System.nanoTime()) }
     @Volatile private var work: SherpaWork? = null
     private val cancellations = AtomicLong()
@@ -23,12 +24,15 @@ class SherpaFinalRecognizer(private val context: Context, private val modelDirec
     private var feeder = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private val hotwords = SherpaHotwordSnapshot(glossary)
     private var feeding: kotlinx.coroutines.Deferred<Unit>? = null
-    @Synchronized override fun beginRecording() {
+    private var onPreview: (String) -> Unit = {}
+
+    @Synchronized override fun beginRecording(onPreview: (String) -> Unit) {
         check(work == null || work!!.terminal())
         queue.cancel(); feeder.cancel()
         queue = SherpaFeedQueue()
         feeder = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
         feeding = null
+        this.onPreview = onPreview
         hotwords.begin()
     }
     override fun feed(samples: FloatArray) = queue.offer(samples)
@@ -48,16 +52,16 @@ class SherpaFinalRecognizer(private val context: Context, private val modelDirec
                 val generation = generations.incrementAndGet()
                 val next = SherpaWork(generation, kind, modelDirectory.path,
                     { SherpaWorkers.acquire(context, generation) },
-                    { failed -> SherpaWorkers.release(generation, failed) }, hotwords.value())
+                    { failed -> SherpaWorkers.release(generation, failed) }, hotwords.value(), threads)
                 loading = next
-                synchronized(this@SherpaFinalRecognizer) {
+                val (recordingQueue, publishPreview) = synchronized(this@SherpaFinalRecognizer) {
                     check(cancellations.get() == epoch && (work == null || work!!.terminal()))
                     work = next
+                    queue to onPreview
                 }
                 next.load()
-                val recordingQueue = queue
                 feeding = feeder.async {
-                    try { recordingQueue.consume { next.feed(it) } }
+                    try { recordingQueue.consume { next.feed(it)?.let(publishPreview) } }
                     catch (e: Throwable) { next.cancel(); throw e }
                 }
             } catch(_: Throwable) {
@@ -88,7 +92,7 @@ class SherpaFinalRecognizer(private val context: Context, private val modelDirec
 internal class SherpaWork(private val generation: Long, private val kind: String, private val path: String,
                           private val acquire: () -> SherpaTransport,
                           private val release: (Boolean) -> Unit,
-                          hotwords: String = "") {
+                          hotwords: String = "", private val threads: Int = SherpaThreads.DEFAULT) {
     private val hotwords = SherpaHotwords.validate(hotwords)
     private val session = SherpaSession(generation)
     @Volatile private var invalid = false
@@ -99,7 +103,7 @@ internal class SherpaWork(private val generation: Long, private val kind: String
     private fun call(op: Int, samples: FloatArray? = null): String? {
         check(!invalid)
         session.begin(op, sequence, samples?.size ?: 0)
-        val text = checkNotNull(transport).request(op, generation, sequence, kind, path, samples, if(op == SherpaSession.LOAD) hotwords else "")
+        val text = checkNotNull(transport).request(op, generation, sequence, kind, path, samples, if(op == SherpaSession.LOAD) hotwords else "", threads)
         check(!invalid)
         return session.accept(generation, sequence++, text)
     }
@@ -128,8 +132,8 @@ internal class SherpaWork(private val generation: Long, private val kind: String
             return finish()
         } catch(_: Throwable) { cancel(); throw SherpaFailure() }
     }
-    fun feed(samples: FloatArray) {
-        try { call(SherpaSession.FEED, samples) }
+    fun feed(samples: FloatArray): String? {
+        try { return call(SherpaSession.FEED, samples) }
         catch (_: Throwable) { cancel(); throw SherpaFailure() }
     }
     fun finish(): String {

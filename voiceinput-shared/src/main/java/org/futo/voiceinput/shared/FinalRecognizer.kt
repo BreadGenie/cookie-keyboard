@@ -27,10 +27,10 @@ interface FinalRecognizer {
     fun cancel(preserveFastResidency: Boolean = false)
 }
 
-/** Optional final-only streaming. feed must copy or consume before returning. */
+/** Optional incremental decoding with preview updates and one final result. Feed must copy or consume before returning. */
 interface StreamingFinalRecognizer : FinalRecognizer {
     /** Prepare a fresh capture queue after a previous reset or completed session. */
-    fun beginRecording()
+    fun beginRecording(onPreview: (String) -> Unit)
     fun feed(samples: FloatArray)
     suspend fun finish(callback: ModelInferenceCallback): String
 }
@@ -51,13 +51,17 @@ internal class WhisperFinalRecognizer(
 internal fun createFinalRecognizer(
     engine: RecognitionEngine,
     sherpa: (() -> FinalRecognizer)? = null,
+    cohere: (() -> FinalRecognizer)? = null,
     whisper: () -> FinalRecognizer
 ): FinalRecognizer = when (engine) {
     RecognitionEngine.Whisper -> whisper()
-    else -> sherpa?.takeIf { engine == RecognitionEngine.Parakeet }?.invoke() ?: object : FinalRecognizer {
-        override suspend fun preload(): Unit = throw InvalidModelException()
-        override suspend fun recognize(samples: FloatArray, callback: ModelInferenceCallback): String =
-            throw InvalidModelException()
-        override fun cancel(preserveFastResidency: Boolean) = Unit
-    }
+    RecognitionEngine.Parakeet -> sherpa?.invoke() ?: UnavailableRecognizer
+    RecognitionEngine.CohereTranscribe -> cohere?.invoke() ?: UnavailableRecognizer
+}
+
+private object UnavailableRecognizer : FinalRecognizer {
+    override suspend fun preload(): Unit = throw InvalidModelException()
+    override suspend fun recognize(samples: FloatArray, callback: ModelInferenceCallback): String =
+        throw InvalidModelException()
+    override fun cancel(preserveFastResidency: Boolean) = Unit
 }

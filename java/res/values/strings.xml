@@ -277,4 +277,15 @@ mobile devices. [CHAR LIMIT=25] -->
          This resource is copied from packages/apps/Settings/res/values/strings.xml -->
     <!-- This resource is corresponding to msgid="5433275485499039199" -->
     <string name="user_dict_fast_scroll_alphabet">\u0020ABCDEFGHIJKLMNOPQRSTUVWXYZ</string>
+    <string name="voice_toolbar_switch_microphone">Switch microphone</string>
+    <string name="voice_toolbar_switch_failed">Couldn’t switch microphones</string>
+    <string name="voice_toolbar_bluetooth_active">Bluetooth microphone active</string>
+    <string name="voice_toolbar_phone_active">Phone microphone active</string>
+    <string name="voice_toolbar_stop">Stop recording</string>
+    <string name="voice_toolbar_cancel">Cancel dictation</string>
+    <string name="voice_toolbar_transcribing">Transcribing…</string>
+    <string name="voice_toolbar_mic_permission">Grant mic permission</string>
+    <string name="voice_toolbar_mic_error">Microphone recording failed</string>
+    <string name="voice_toolbar_mic_blocked">Microphone may be blocked</string>
+    <string name="voice_toolbar_model_error">Check voice model settings</string>
 </resources>

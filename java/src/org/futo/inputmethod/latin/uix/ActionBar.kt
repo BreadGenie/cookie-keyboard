@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +125,7 @@ import org.futo.inputmethod.latin.suggestions.SuggestionStripViewListener
 import org.futo.inputmethod.latin.uix.actions.FavoriteActions
 import org.futo.inputmethod.latin.uix.actions.MoreActionsAction
 import org.futo.inputmethod.latin.uix.actions.PinnedActions
+import org.futo.inputmethod.latin.uix.actions.VoiceInputAction
 import org.futo.inputmethod.latin.uix.actions.toActionList
 import org.futo.inputmethod.latin.uix.settings.useDataStore
 import org.futo.inputmethod.latin.uix.settings.useDataStoreValue
@@ -566,12 +569,29 @@ fun LazyItemScope.ActionItem(idx: Int, action: Action, onSelect: (Action) -> Uni
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ActionItemSmall(action: Action, onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit) {
+fun ActionItemSmall(action: Action, onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit,
+                    onHold: ((PointerId?) -> Unit)? = null) {
     val bgCol = LocalKeyboardScheme.current.keyboardContainer
     val fgCol = LocalKeyboardScheme.current.onKeyboardContainer
 
     val circleRadius = with(LocalDensity.current) {
         16.dp.toPx()
+    }
+
+    // The toolbar is replaced on long press. Give its parent the pointer ID
+    // so it can still catch the release after this mic button leaves composition.
+    val pressedPointer = remember { mutableStateOf<PointerId?>(null) }
+    val trackPress = if (onHold == null) Modifier else Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val changes = awaitPointerEvent(PointerEventPass.Initial).changes
+                if (pressedPointer.value == null) {
+                    pressedPointer.value = changes.firstOrNull { it.pressed && !it.previousPressed }?.id
+                } else if (changes.any { it.id == pressedPointer.value && !it.pressed }) {
+                    pressedPointer.value = null
+                }
+            }
+        }
     }
 
     Box(modifier = Modifier
@@ -585,7 +605,9 @@ fun ActionItemSmall(action: Action, onSelect: (Action) -> Unit, onLongSelect: (A
             )
         }
         .clip(CircleShape)
-        .combinedClickable(onLongClick = action.altPressImpl?.let { { onLongSelect(action) } }) {
+        .then(trackPress)
+        .combinedClickable(onLongClick = onHold?.let { { it(pressedPointer.value) } }
+            ?: action.altPressImpl?.let { { onLongSelect(action) } }) {
             onSelect(
                 action
             )
@@ -781,7 +803,8 @@ fun ImportantNoticeView(
 }
 
 @Composable
-fun RowScope.PinnedActionItems(onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit) {
+fun RowScope.PinnedActionItems(onSelect: (Action) -> Unit, onLongSelect: (Action) -> Unit,
+                               onVoiceHold: ((PointerId?) -> Unit)? = null) {
     val actions = if(!LocalInspectionMode.current) {
         useDataStoreValue(PinnedActions)
     } else {
@@ -792,8 +815,9 @@ fun RowScope.PinnedActionItems(onSelect: (Action) -> Unit, onLongSelect: (Action
         actions.toActionList()
     }
 
-    actionItems.forEach {
-        ActionItemSmall(it, onSelect, onLongSelect)
+    actionItems.forEach { action ->
+        ActionItemSmall(action, onSelect, onLongSelect,
+            onHold = onVoiceHold.takeIf { action == VoiceInputAction })
     }
 }
 
@@ -825,6 +849,8 @@ fun ActionBar(
     onQuickClipDismiss: () -> Unit = {},
     needToUseExpandableSuggestionUi: Boolean = false,
     loading: Boolean = false,
+    voiceToolbar: (@Composable () -> Unit)? = null,
+    onVoiceHold: ((PointerId?) -> Unit)? = null,
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -847,6 +873,15 @@ fun ActionBar(
             testTag = "ActionBar"
             testTagsAsResourceId = true
         }) {
+        if (voiceToolbar != null) {
+            if (!needToUseExpandableSuggestionUi) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    voiceToolbar()
+                }
+            }
+            return@Column
+        }
+
         if(isActionsExpanded && !oldActionBar.value) {
             ActionSep()
 
@@ -923,7 +958,7 @@ fun ActionBar(
                         }
 
                         if(inlineSuggestions.isEmpty()) {
-                            PinnedActionItems(onActionActivated, onActionAltActivated)
+                            PinnedActionItems(onActionActivated, onActionAltActivated, onVoiceHold)
                         }
                     }
                 }

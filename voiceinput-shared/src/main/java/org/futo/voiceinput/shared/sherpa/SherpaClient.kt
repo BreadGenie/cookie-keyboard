@@ -12,7 +12,8 @@ import org.futo.voiceinput.shared.sherpa.SherpaSession.Companion.TOKEN
 internal interface SherpaTransport {
     fun connect() = Unit
     fun request(op: Int, generation: Long, sequence: Long, kind: String? = null,
-                path: String? = null, samples: FloatArray? = null, hotwords: String = ""): String?
+                path: String? = null, samples: FloatArray? = null, hotwords: String = "",
+                threads: Int = SherpaThreads.DEFAULT): String?
     fun cancel()
 }
 
@@ -114,7 +115,7 @@ internal class SherpaClient(private val context: Context, private val identity: 
         try { context.stopService(Intent(context, SherpaService::class.java)) } catch(_: Exception) { }
     }
     fun alive() = !invalid.get()
-    override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String): String? {
+    override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int): String? {
         val data = Parcel.obtain(); val reply = Parcel.obtain()
         // A stuck native call becomes a failed session; timeout never releases the lease.
         val watchdog = Runnable { cancel() }
@@ -122,13 +123,13 @@ internal class SherpaClient(private val context: Context, private val identity: 
         try {
             check(!invalid.get())
             data.writeInterfaceToken(TOKEN); data.writeLong(generation); data.writeLong(sequence)
-            if(op == SherpaSession.LOAD) { data.writeString(kind); data.writeString(path); data.writeString(SherpaHotwords.validate(hotwords)) }
+            if(op == SherpaSession.LOAD) { data.writeString(kind); data.writeString(path); data.writeString(SherpaHotwords.validate(hotwords)); data.writeInt(SherpaThreads.validate(threads)) }
             if(op == SherpaSession.FEED) { data.writeInt(checkNotNull(samples).size); data.writeFloatArray(samples) }
             check(checkNotNull(binder).transact(op, data, reply, 0)); reply.readException()
             check(reply.readLong() == generation && reply.readLong() == sequence)
             val text = reply.readString(); check(text == null || text.length <= SherpaSession.MAX_TEXT)
             val diagnostic = if(op == SherpaSession.LOAD || op == SherpaSession.STOP)
-                sherpaDiagnostic(op, checkNotNull(reply.createLongArray())) else null
+                sherpaDiagnostic(op, checkNotNull(reply.createLongArray()), checkNotNull(kind), threads) else null
             check(reply.dataAvail() == 0 && !invalid.get())
             diagnostic?.let { org.futo.voiceinput.shared.opencl.OpenClDiagnostics.record(context, it) }
             return text

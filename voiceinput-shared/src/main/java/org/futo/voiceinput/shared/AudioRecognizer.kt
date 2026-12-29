@@ -23,9 +23,9 @@ import com.konovalov.vad.config.Mode
 import com.konovalov.vad.config.Model
 import com.konovalov.vad.config.SampleRate
 import com.konovalov.vad.models.VadModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -77,18 +77,45 @@ private fun getRecordingDeviceKind(type: Int): String {
     }
 }
 
+/** How the user started the session. Gestures share capture but not every lifecycle rule. */
+enum class DictationTrigger { TapToToggle, HoldToTalk }
+
+/**
+ * Opt-in stop-on-silence. Only tap-to-toggle may finalize after 15 continuous
+ * seconds of silence; hold-to-talk always ends on pointer release instead.
+ */
+object SilenceStopPolicy {
+    const val VAD_FRAME_MS = 30L
+    const val SILENCE_MS = 15_000L
+    const val REQUIRED_SILENT_FRAMES = (SILENCE_MS / VAD_FRAME_MS).toInt()
+
+    fun shouldFinalize(
+        enabled: Boolean,
+        trigger: DictationTrigger,
+        consecutiveSilentFrames: Int
+    ): Boolean = enabled &&
+        trigger == DictationTrigger.TapToToggle &&
+        consecutiveSilentFrames >= REQUIRED_SILENT_FRAMES
+}
+
 data class RecordingSettings(
     val preferBluetoothMic: Boolean,
     val requestAudioFocus: Boolean,
     val canExpandSpace: Boolean,
-    val useVADAutoStop: Boolean
+    val stopOnSilence: Boolean,
+    /** Read when capture starts, after the host has committed to a gesture. */
+    val trigger: () -> DictationTrigger = { DictationTrigger.TapToToggle }
 )
 
 data class AudioRecognizerSettings(
     val modelRunConfiguration: MultiModelRunConfiguration,
     val decodingConfiguration: DecodingConfiguration,
     val recordingConfiguration: RecordingSettings,
-    val personalDictionary: (() -> List<String>)? = null
+    val personalDictionary: (() -> List<String>)? = null,
+    /** Shared, off-by-default opt-in. Only an engine with segment capability emits. */
+    val segmentPreview: Boolean = SegmentPreviewSetting.DEFAULT_ENABLED,
+    /** CPU threads for Parakeet and Cohere Transcribe. */
+    val sherpaThreads: Int = org.futo.voiceinput.shared.sherpa.SherpaThreads.DEFAULT
 )
 
 class ModelDoesNotExistException(val models: List<ModelLoader>) : Throwable()
@@ -100,16 +127,20 @@ class AudioRecognizer(
     private val listener: AudioRecognizerListener,
     private val settings: AudioRecognizerSettings
 ) {
-    private var isRecording = false
+    @Volatile private var isRecording = false
     private var recorder: AudioRecord? = null
 
     private val recognizer = createFinalRecognizer(settings.modelRunConfiguration.engine,
-        sherpa = { org.futo.voiceinput.shared.provisioning.ProvisionedParakeetRecognizer(context) { (settings.personalDictionary?.invoke() ?: settings.decodingConfiguration.glossary).toList() } }) {
+        sherpa = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.parakeet(context, settings.sherpaThreads) { (settings.personalDictionary?.invoke() ?: settings.decodingConfiguration.glossary).toList() } },
+        cohere = { org.futo.voiceinput.shared.provisioning.ProvisionedSherpaRecognizer.cohere(context, settings.sherpaThreads) }) {
         WhisperFinalRecognizer(MultiModelRunner(modelManager), settings.modelRunConfiguration,
             settings.decodingConfiguration)
     }
 
     private val streaming get() = recognizer as? StreamingFinalRecognizer
+    val supportsSegmentPreview: Boolean
+        get() = recognizer.segmentPreviewCapability() == SegmentPreviewCapability.Available
+
     private var streamedSamples = 0
     private fun capturedSamples() = if(streaming != null) streamedSamples else floatSamples.position()
     private fun capture(samples: ShortArray, count: Int) {
@@ -120,7 +151,7 @@ class AudioRecognizer(
     }
 
     private val canExpandSpace = settings.recordingConfiguration.canExpandSpace
-    private val useVAD = settings.recordingConfiguration.useVADAutoStop
+    private val stopOnSilence = settings.recordingConfiguration.stopOnSilence
 
     private var floatSamples: FloatBuffer = FloatBuffer.allocate(16000 * 30)
     private var recorderJob: Job? = null
@@ -128,8 +159,6 @@ class AudioRecognizer(
     private var loadModelJob: Job? = null
 
     private var focusRequest: AudioFocusRequest? = null
-
-    private var communicationDevice = "unknown"
 
     private fun focusAudio() {
         unfocusAudio()
@@ -163,45 +192,82 @@ class AudioRecognizer(
         }
     }
 
-    private fun isBluetoothAvailable(): Boolean {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                val devices = audioManager.availableCommunicationDevices
+    private val audioManager get() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var microphoneState: MicrophoneDeviceState? = null
+    private data class MicrophoneSwitch(val bluetooth: Boolean, val deadline: Long)
+    private var microphoneSwitch: MicrophoneSwitch? = null
 
-                return devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                } != null
-            }
-        } catch(_: Exception) {}
+    private fun AudioDeviceInfo.isBluetoothMicrophone(): Boolean =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
 
-        return false
+    private fun bluetoothCommunicationDevice(): AudioDeviceInfo? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audioManager.availableCommunicationDevices.firstOrNull { it.isBluetoothMicrophone() }
+        } else null
+
+    private fun bluetoothInputAvailable(): Boolean =
+        audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.isBluetoothMicrophone() } ||
+            bluetoothCommunicationDevice() != null
+
+    private fun selectMicrophone(recorder: AudioRecord, bluetooth: Boolean): Boolean {
+        val input = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+            if (bluetooth) it.isBluetoothMicrophone() else it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+        }
+        val communicationDevice = if (bluetooth) bluetoothCommunicationDevice() else null
+        if (input == null && communicationDevice == null) return false
+
+        val inputSelected = recorder.setPreferredDevice(input)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && communicationDevice != null) {
+            val communicationSelected = audioManager.setCommunicationDevice(communicationDevice)
+            return communicationSelected || (inputSelected && input != null)
+        }
+        if (!bluetooth && inputSelected) clearCommunicationDevice()
+        return inputSelected
     }
 
-    private fun setCommunicationDevice(preferBluetoothMic: Boolean): Pair<Boolean, String> {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                val devices = audioManager.availableCommunicationDevices
-                val tgtDevice =
-                    devices.firstOrNull { preferBluetoothMic && it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO } ?:
-                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC } ?:
-                    devices.firstOrNull { it.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO  } ?:
-                    devices.first()
+    private fun microphoneState(recorder: AudioRecord): MicrophoneDeviceState {
+        val route = recorder.routedDevice
+        val previous = microphoneState
+        val bluetoothActive = route?.isBluetoothMicrophone() == true
+        val bluetoothAvailable = bluetoothActive || bluetoothInputAvailable()
+        var preference = previous?.bluetoothPreferredByUser ?: settings.recordingConfiguration.preferBluetoothMic
+        microphoneSwitch?.let { request ->
+            val confirmed = if (request.bluetooth) bluetoothActive
+                else route?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+            if (confirmed) {
+                preference = request.bluetooth
+                microphoneSwitch = null
+            } else if (android.os.SystemClock.elapsedRealtime() >= request.deadline) {
+                microphoneSwitch = null
+                listener.microphoneSwitchFailed()
+            }
+        }
+        val name = route?.productName?.toString().orEmpty()
 
-                if (!audioManager.setCommunicationDevice(tgtDevice)) {
-                    audioManager.clearCommunicationDevice()
-                    return Pair(false, "")
-                } else {
-                    return Pair(tgtDevice.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO, tgtDevice.productName.toString())
+        if (previous != null && previous.bluetoothAvailable == bluetoothAvailable &&
+            previous.bluetoothActive == bluetoothActive && previous.deviceName == name &&
+            previous.bluetoothPreferredByUser == preference
+        ) return previous
+
+        return MicrophoneDeviceState(
+            bluetoothAvailable = bluetoothAvailable,
+            bluetoothActive = bluetoothActive,
+            bluetoothPreferredByUser = preference,
+            deviceName = name,
+            setBluetooth = { bluetooth ->
+                if (isRecording && this.recorder === recorder) {
+                    microphoneSwitch = if (selectMicrophone(recorder, bluetooth)) {
+                        MicrophoneSwitch(bluetooth, android.os.SystemClock.elapsedRealtime() + 2500)
+                    } else {
+                        listener.microphoneSwitchFailed()
+                        null
+                    }
                 }
             }
-        } catch(_: Exception) {}
-        return Pair(false, "")
+        )
     }
 
     private fun clearCommunicationDevice() {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audioManager.clearCommunicationDevice()
         }
@@ -232,20 +298,20 @@ class AudioRecognizer(
     }
 
     private var diagnosticAdmission: Any? = null
-    // Terminal reports belong to the session that produced them; reset()/cancel() advance
-    // the epoch, so a failure observed after they closed the feed queue is stale.
+    // Reset and cancel invalidate all queued terminal reports for the old recording.
     private val sessions = RecordingSessionGuard()
     /** Reports a terminal failure only while its recording session is still the current one. */
     private suspend fun reportFailure(epoch: Long) {
-        withContext(Dispatchers.Main) {
-            if (sessions.claim(epoch)) { reset(); listener.modelLoadingFailed() }
+        sessions.report(epoch) {
+            reset()
+            listener.modelLoadingFailed()
         }
     }
     private fun releaseAdmission() {
         val token = diagnosticAdmission ?: return
         diagnosticAdmission = null
         // Job completion waits for blocking native work, even when its coroutine was cancelled.
-        val pending = listOfNotNull(modelJob, loadModelJob).filter { !it.isCompleted }
+        val pending = listOfNotNull(recorderJob, modelJob, loadModelJob).filter { !it.isCompleted }
         val remaining = java.util.concurrent.atomic.AtomicInteger(pending.size + 1)
         fun done() { if (remaining.decrementAndGet() == 0) org.futo.voiceinput.shared.opencl.VoiceWorkGate.release(token) }
         pending.forEach { it.invokeOnCompletion { done() } }
@@ -253,11 +319,15 @@ class AudioRecognizer(
     }
     fun reset(preserveFastResidency: Boolean = false) {
         sessions.begin()
-        recorder?.stop()
         recorderJob?.cancel()
+        recorder?.let {
+            if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
+        }
 
         recorder?.release()
         recorder = null
+        microphoneState = null
+        microphoneSwitch = null
 
         modelJob?.cancel()
         loadModelJob?.cancel()
@@ -347,7 +417,10 @@ class AudioRecognizer(
         return false
     }
 
-    private suspend fun recordingJob(recorder: AudioRecord, vad: VadModel?) {
+    private suspend fun recordingJob(recorder: AudioRecord, vad: VadModel?): Int {
+        // The host sets the gesture before capture begins; hold sessions never
+        // auto-finalize, even when the stop-on-silence preference is enabled.
+        val trigger = settings.recordingConfiguration.trigger()
         var hasTalked = false
         var anyNoiseAtAll = false
 
@@ -365,26 +438,32 @@ class AudioRecognizer(
         var numConsecutiveSpeech = 0
 
         val samples = ShortArray(1600)
+        var nextRouteCheck = 0L
 
         while (isRecording) {
             yield()
             val nRead = recorder.read(samples, 0, 1600, AudioRecord.READ_BLOCKING)
-            if (nRead <= 0) break
+            if (nRead < 0) return nRead
+            if (nRead == 0) continue
             yield()
 
             var isRunningOutOfSpace = (streaming == null && floatSamples.remaining() < nRead.coerceAtLeast(1600)) && !expandSpaceIfAllowed()
 
-            val hasNotTalkedRecently = hasTalked && (numConsecutiveNonSpeech > 66) && useVAD
-            if (isRunningOutOfSpace || hasNotTalkedRecently) {
+            val finalizeOnSilence = SilenceStopPolicy.shouldFinalize(
+                enabled = stopOnSilence,
+                trigger = trigger,
+                consecutiveSilentFrames = numConsecutiveNonSpeech
+            )
+            if (isRunningOutOfSpace || finalizeOnSilence) {
                 yield()
                 withContext(Dispatchers.Main) {
                     finish()
                 }
-                return
+                return 0
             }
 
             // Run VAD
-            if(useVAD && vad != null) {
+            if(stopOnSilence && vad != null) {
                 var remainingSamples = nRead
                 var offset = 0
                 while (remainingSamples > 0) {
@@ -423,7 +502,12 @@ class AudioRecognizer(
                 numConsecutiveNonSpeech = 0
             }
 
-            val rms = sqrt(samples.sumOf { (it.toFloat() / Short.MAX_VALUE.toFloat()).pow(2).toDouble() } / samples.size).toFloat()
+            var squares = 0.0
+            for (index in 0 until nRead) {
+                val sample = samples[index].toDouble() / Short.MAX_VALUE
+                squares += sample * sample
+            }
+            val rms = sqrt(squares / nRead).toFloat()
 
             if (startSoundPassed && ((rms > 0.01) || (numConsecutiveSpeech > 8))) {
                 hasTalked = true
@@ -452,7 +536,18 @@ class AudioRecognizer(
 
             yield()
             withContext(Dispatchers.Main) {
-                listener.updateMagnitude(magnitude, state)
+                if (isRecording && this@AudioRecognizer.recorder === recorder) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now >= nextRouteCheck) {
+                        nextRouteCheck = now + 500
+                        val updated = microphoneState(recorder)
+                        if (updated !== microphoneState) {
+                            microphoneState = updated
+                            listener.microphoneChanged(updated)
+                        }
+                    }
+                    listener.updateMagnitude(magnitude, state)
+                }
             }
 
             // Skip ahead as much as possible, in case we are behind (taking more than
@@ -476,7 +571,7 @@ class AudioRecognizer(
                 }
             }
         }
-        println("isRecording loop exited")
+        return 0
     }
 
     private fun createVad(): VadModel {
@@ -485,57 +580,64 @@ class AudioRecognizer(
             .setSpeechDurationMs(150).setSilenceDurationMs(300).build()
     }
 
-    @Throws(SecurityException::class)
+    private fun startRecorder(preferBluetoothMic: Boolean): AudioRecord {
+        val recorder = createAudioRecorder()
+        // Route the live recorder without replacing it when the user switches mics.
+        if (preferBluetoothMic || bluetoothInputAvailable()) {
+            selectMicrophone(recorder, preferBluetoothMic)
+        }
+        recorder.startRecording()
+        check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+        return recorder
+    }
+
+    private suspend fun captureAudio(recorder: AudioRecord): Int =
+        if (stopOnSilence) createVad().use { recordingJob(recorder, it) } else recordingJob(recorder, null)
+
     private fun createRecorderAndJob(preferBluetoothMic: Boolean): MicrophoneDeviceState {
-        isRecording = false
-        recorder?.stop()
+        val initialRecorder = startRecorder(preferBluetoothMic)
+        isRecording = true
 
-        val bluetoothInfo = setCommunicationDevice(preferBluetoothMic)
-
-        val task = {
-            recorder?.release()
-
-            val recorder = createAudioRecorder()
-
-            recorder.startRecording()
-            this.recorder = recorder
-
-            isRecording = true
-
-            val epoch = sessions.current()
-            recorderJob = lifecycleScope.launch {
-                withContext(Dispatchers.Default) {
-                    try {
-                        if(useVAD) createVad().use { recordingJob(recorder, it) }
-                        else recordingJob(recorder, null)
-                    } catch(e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (e: Exception) {
-                        if(streaming == null) throw e
-                        reportFailure(epoch)
+        val epoch = sessions.current()
+        recorderJob = lifecycleScope.launch(Dispatchers.Default) {
+            try {
+                var result = captureAudio(initialRecorder)
+                if (result == AudioRecord.ERROR_DEAD_OBJECT) {
+                    // A disconnect can invalidate the platform recorder. Keep the session's
+                    // buffers and inference queue while recovering once on the phone mic.
+                    val replacement = withContext(Dispatchers.Main) {
+                        if (!isRecording || sessions.current() != epoch) return@withContext null
+                        initialRecorder.release()
+                        this@AudioRecognizer.recorder = null
+                        microphoneSwitch = null
+                        clearCommunicationDevice()
+                        startRecorder(preferBluetoothMic = false).also { newRecorder ->
+                            val previousPreference = microphoneState?.bluetoothPreferredByUser
+                            microphoneState = null
+                            val updated = microphoneState(newRecorder)
+                                .copy(bluetoothPreferredByUser = previousPreference ?: preferBluetoothMic)
+                            microphoneState = updated
+                            listener.microphoneChanged(updated)
+                        }
                     }
+                    if (replacement != null) result = captureAudio(replacement)
                 }
+                if (result < 0) reportMicrophoneFailure(epoch)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportMicrophoneFailure(epoch)
             }
         }
 
-        if(recorderJob != null) {
-            lifecycleScope.launch {
-                recorderJob?.cancelAndJoin()
-                task()
-            }
-        } else {
-            task()
+        return microphoneState(initialRecorder).also { microphoneState = it }
+    }
+
+    private suspend fun reportMicrophoneFailure(epoch: Long) {
+        sessions.report(epoch, eligible = { isRecording }) {
+            reset()
+            listener.microphoneFailed()
         }
-
-
-        return MicrophoneDeviceState(
-            bluetoothAvailable = bluetoothInfo.first || isBluetoothAvailable(),
-            bluetoothActive = bluetoothInfo.first,
-            deviceName = bluetoothInfo.second,
-            bluetoothPreferredByUser = settings.recordingConfiguration.preferBluetoothMic,
-            setBluetooth = {
-                listener.recordingStarted(createRecorderAndJob(it))
-            }
-        )
     }
 
     private fun startRecording() {
@@ -544,21 +646,30 @@ class AudioRecognizer(
             diagnosticAdmission = org.futo.voiceinput.shared.opencl.VoiceWorkGate.acquire()
             if (diagnosticAdmission == null) { listener.cancelled(); return }
         }
-        streaming?.beginRecording()
+        // The callback exists only when the recognizer has segment capability
+        // (StreamingFinalRecognizer). Publication additionally requires the
+        // shared opt-in; without it recognition stays final-only end to end.
+        val segmentPreview = settings.segmentPreview
+        streaming?.beginRecording { text ->
+            lifecycleScope.launch(Dispatchers.Main) {
+                if (segmentPreview && isRecording && sessions.current() == epoch) listener.recordingPreview(text)
+            }
+        }
         streamedSamples = 0
         val device = try {
             createRecorderAndJob(settings.recordingConfiguration.preferBluetoothMic)
         } catch (e: SecurityException) {
             // It's possible we may have lost permission, so let's just ask for permission again
-            clearCommunicationDevice()
-            releaseAdmission()
+            reset()
             requestPermission()
+            return
+        } catch (e: IllegalStateException) {
+            reset()
+            listener.microphoneFailed()
             return
         }
 
         focusAudio()
-
-        listener.recordingStarted(device)
 
         loadModelJob = lifecycleScope.launch {
             withContext(Dispatchers.Default) {
@@ -569,6 +680,7 @@ class AudioRecognizer(
                 }
             }
         }
+        listener.recordingStarted(device)
     }
 
     private val runnerCallback: ModelInferenceCallback = object : ModelInferenceCallback {
@@ -587,17 +699,13 @@ class AudioRecognizer(
     }
 
     private suspend fun runModel(sessionEpoch: Long) {
-        if(streaming != null) recorderJob?.join()
-        loadModelJob?.let {
-            if (it.isActive) {
-                println("Model was not finished loading...")
-                it.join()
-            }
-        }
+        recorderJob?.join()
+        loadModelJob?.join()
 
         val floatArray = floatSamples.array().sliceArray(0 until floatSamples.position())
 
         yield()
+        val engineStartedAt = android.os.SystemClock.elapsedRealtime()
         val outputText = try {
              (streaming?.finish(runnerCallback) ?: recognizer.recognize(floatArray, runnerCallback)).trim()
         } catch (e: InvalidModelException) {
@@ -613,7 +721,9 @@ class AudioRecognizer(
             return
         }
 
+        val engineFinishedAt = android.os.SystemClock.elapsedRealtime()
         // stop_to_result is measured before editor commit; it is not a commit metric.
+        // before_engine_ms covers ending capture and any wait for the model to load.
         val requested = when {
             streaming != null -> "cpu"
             settings.modelRunConfiguration.fastDictation && settings.modelRunConfiguration.experimentalOpenCl -> "fast"
@@ -621,19 +731,15 @@ class AudioRecognizer(
             else -> "stock"
         }
         org.futo.voiceinput.shared.opencl.OpenClDiagnostics.record(context,
-            "phase=stop_to_result engine=${settings.modelRunConfiguration.engine.preferenceValue} ${if(streaming != null) "backend=cpu" else "backend_requested=$requested"} elapsed_ms=${android.os.SystemClock.elapsedRealtime()-stoppedAt} audio_ms=${capturedSamples()/16}")
+            "phase=stop_to_result engine=${settings.modelRunConfiguration.engine.preferenceValue} ${if(streaming != null) "backend=cpu" else "backend_requested=$requested"} elapsed_ms=${engineFinishedAt-stoppedAt} before_engine_ms=${engineStartedAt-stoppedAt} engine_ms=${engineFinishedAt-engineStartedAt} audio_ms=${capturedSamples()/16}")
         val text = when {
             isBlankResult(outputText) -> ""
             else -> outputText
         }
 
-        yield()
-        lifecycleScope.launch {
-            withContext(Dispatchers.Main) {
-                yield()
-                releaseAdmission()
-                listener.finished(text)
-            }
+        sessions.report(sessionEpoch) {
+            releaseAdmission()
+            listener.finished(text)
         }
     }
 
@@ -648,6 +754,7 @@ class AudioRecognizer(
 
         isRecording = false
         recorder?.stop()
+        clearCommunicationDevice()
 
         listener.processing()
 
@@ -662,10 +769,11 @@ class AudioRecognizer(
 
 /**
  * One recording session's terminal-outcome claim. [begin] ends any earlier session, so a
- * failure observed after reset()/cancel() is stale and loses its claim instead of reporting
- * a second outcome. Exactly one terminal report is accepted per session.
+ * terminal report queued before reset()/cancel() loses its claim when delivered.
  */
-internal class RecordingSessionGuard {
+internal class RecordingSessionGuard(
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main
+) {
     private val lock = Any()
     private var epoch = 0L
     private var claimed = false
@@ -673,5 +781,11 @@ internal class RecordingSessionGuard {
     fun begin(): Long = synchronized(lock) { epoch++; claimed = false; epoch }
     fun claim(observed: Long): Boolean = synchronized(lock) {
         if (observed != epoch || claimed) false else { claimed = true; true }
+    }
+
+    suspend fun report(observed: Long, eligible: () -> Boolean = { true }, deliver: () -> Unit) {
+        withContext(dispatcher) {
+            if (eligible() && claim(observed)) deliver()
+        }
     }
 }

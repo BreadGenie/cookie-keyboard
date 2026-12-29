@@ -20,16 +20,18 @@ class SherpaWorkerTest {
     private class Harness {
         val engine = FakeEngine()
         var loads = 0
+        val loadedThreads = mutableListOf<Int>()
         var cancelled = false
         var releases = mutableListOf<Boolean>()
         var loadAction: () -> Unit = {}
-        val worker = SherpaWorker { _, _ -> loads++; loadAction(); engine }
+        val worker = SherpaWorker { _, _, threads -> loadedThreads += threads; loads++; loadAction(); engine }
         val transport = object : SherpaTransport {
-            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String) =
-                worker.execute(op, generation, sequence, kind, path, samples?.copyOf(), hotwords)
+            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int) =
+                worker.execute(op, generation, sequence, kind, path, samples?.copyOf(), hotwords, threads)
             override fun cancel() { cancelled = true }
         }
-        fun work(g: Long = 1) = SherpaWork(g, "parakeet", "/private/model", { transport }, { releases.add(it) })
+        fun work(g: Long = 1, threads: Int = SherpaThreads.DEFAULT) =
+            SherpaWork(g, "parakeet", "/private/model", { transport }, { releases.add(it) }, threads = threads)
     }
     private fun fails(action: () -> Unit) {
         try { action(); fail("Expected rejection") } catch(_: SherpaFailure) { }
@@ -41,6 +43,18 @@ class SherpaWorkerTest {
         val second = h.work(2); second.load(); assertEquals("final", second.decode(FloatArray(1)))
         assertEquals(1, h.loads); assertEquals(2, h.engine.decodes)
         assertEquals(listOf(false, false), h.releases)
+    }
+    @Test fun changingThreadsReloadsTheWarmModelOnce() {
+        val h = Harness()
+        listOf(4, 6, 6).forEachIndexed { i, threads ->
+            h.work(i + 1L, threads).run { load(); assertEquals("final", decode(FloatArray(1))) }
+        }
+        assertEquals(listOf(4, 6), h.loadedThreads)
+    }
+    @Test fun unknownSavedThreadCountFallsBackToTheDefault() {
+        assertEquals(6, SherpaThreads.fromPreference(6))
+        assertEquals(SherpaThreads.DEFAULT, SherpaThreads.fromPreference(0))
+        assertEquals(SherpaThreads.DEFAULT, SherpaThreads.fromPreference(64))
     }
     @Test fun cancelDuringLoadDropsLateAck() {
         val h = Harness(); val w = h.work(); h.loadAction = { w.cancel() }
@@ -60,7 +74,7 @@ class SherpaWorkerTest {
     @Test fun binderDeathMidDecodeFailsWithoutFinal() {
         var killed = false
         val remote = object : SherpaTransport {
-            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String): String? {
+            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int): String? {
                 if(op == SherpaSession.STOP) throw SherpaFailure() // DeadObjectException at transport boundary
                 return null
             }
@@ -77,7 +91,7 @@ class SherpaWorkerTest {
         var killed = false
         val remote = object : SherpaTransport {
             override fun connect() { work.cancel() }
-            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String): String? {
+            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int): String? {
                 requests++; return null
             }
             override fun cancel() { killed = true }
@@ -113,23 +127,29 @@ class SherpaWorkerTest {
         try { s.begin(SherpaSession.FEED, 1, SherpaSession.CHUNK + 1); fail() }
         catch(_: IllegalStateException) { }
     }
-    @Test fun streamingFeedDecodesBeforeStopAndStopIsExactlyOnce() {
+    @Test fun streamingFeedReturnsPreviewBeforeStopAndStopIsExactlyOnce() {
         var feeds = 0; var stops = 0; var begins = 0
         val engine = object : SherpaStreamingEngine {
             override fun begin() { begins++ }
-            override fun feed(samples: FloatArray) { feeds++; assertEquals(0.5f, samples[0]) }
+            override fun feed(samples: FloatArray): String? {
+                feeds++
+                assertEquals(0.5f, samples[0])
+                return if (feeds == 1) "preview" else null
+            }
             override fun finish(): String { stops++; return "private final" }
             override fun decode(samples: FloatArray): String = error("batch route")
             override fun close() = Unit
         }
-        val worker = SherpaWorker { _, _ -> engine }
+        val worker = SherpaWorker { _, _, _ -> engine }
         val remote = object : SherpaTransport {
-            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String) =
-                worker.execute(op, generation, sequence, kind, path, samples?.copyOf(), hotwords)
+            override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int) =
+                worker.execute(op, generation, sequence, kind, path, samples?.copyOf(), hotwords, threads)
             override fun cancel() = Unit
         }
         val w = SherpaWork(1, "parakeet", "/model", { remote }, {})
-        w.load(); w.feed(floatArrayOf(0.5f)); w.feed(floatArrayOf(0.5f))
+        w.load()
+        assertEquals("preview", w.feed(floatArrayOf(0.5f)))
+        assertNull(w.feed(floatArrayOf(0.5f)))
         assertEquals(2, feeds); assertEquals(0, stops)
         assertEquals("private final", w.finish()); fails { w.finish() }
         assertEquals(1, stops); assertEquals(1, begins)
@@ -139,9 +159,11 @@ class SherpaWorkerTest {
             lateinit var work: SherpaWork
             var stops = 0; var killed = false
             val remote = object : SherpaTransport {
-                override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String): String? {
+                override fun request(op: Int, generation: Long, sequence: Long, kind: String?, path: String?, samples: FloatArray?, hotwords: String, threads: Int): String? {
                     if(op == SherpaSession.FEED) {
-                        if(death) throw SherpaFailure() else work.cancel()
+                        if(death) throw SherpaFailure()
+                        work.cancel()
+                        return "late preview"
                     }
                     if(op == SherpaSession.STOP) { stops++; return "late" }
                     return null

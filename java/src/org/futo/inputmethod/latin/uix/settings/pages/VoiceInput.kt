@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.launch
 import org.futo.inputmethod.latin.R
-import org.futo.inputmethod.latin.uix.ANIMATE_BUBBLE
 import org.futo.inputmethod.latin.uix.AUDIO_FOCUS
 import org.futo.inputmethod.latin.uix.CAN_EXPAND_SPACE
 import org.futo.inputmethod.latin.uix.DISALLOW_SYMBOLS
@@ -30,10 +29,12 @@ import org.futo.inputmethod.latin.uix.ENABLE_SOUND
 import org.futo.inputmethod.latin.uix.EXPERIMENTAL_OPENCL
 import org.futo.inputmethod.latin.uix.EXPERIMENTAL_OPENCL_FAST
 import org.futo.inputmethod.latin.uix.PREFER_BLUETOOTH
+import org.futo.inputmethod.latin.uix.SEGMENT_PREVIEW
 import org.futo.inputmethod.latin.uix.SYSTEM_VOICE_INPUT_PACKAGE
 import org.futo.inputmethod.latin.uix.USE_PERSONAL_DICT
 import org.futo.inputmethod.latin.uix.USE_SYSTEM_VOICE_INPUT
 import org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_THREADS
 import org.futo.inputmethod.latin.uix.settings.CollapsibleSection
 import org.futo.inputmethod.latin.uix.settings.DropDownPickerSettingItem
 import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
@@ -52,6 +53,7 @@ import org.futo.voiceinput.shared.opencl.OpenClCapabilityGate
 import org.futo.voiceinput.shared.opencl.OpenClDiagnostics
 import org.futo.voiceinput.shared.opencl.OpenClResources
 import org.futo.voiceinput.shared.opencl.OpenClSupport
+import org.futo.voiceinput.shared.sherpa.SherpaThreads
 private val visibilityCheckNotSystemVoiceInput = @Composable {
     useDataStoreValue(USE_SYSTEM_VOICE_INPUT) == false
 }
@@ -149,44 +151,46 @@ private fun OpenClDetails(capabilities: OpenClCapabilities?, includeTimings: Boo
 }
 
 @Composable
-private fun ParakeetSettings() {
+private fun currentBuiltInVoiceEngine(): org.futo.voiceinput.shared.RecognitionEngine {
     val context = LocalContext.current
-    val store = remember { org.futo.voiceinput.shared.provisioning.ParakeetStore(context.applicationContext.filesDir) }
-    val engine = useDataStore(org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE)
     val state by ParakeetImportUi.state.collectAsState()
-    val ready = remember(state) { store.isReady() }
-    val selected = org.futo.voiceinput.shared.RecognitionEngine.fromPreference(engine.value,
+    val ready = remember(state) { org.futo.voiceinput.shared.provisioning.ModelCatalog.parakeetInstalled(context.filesDir) }
+    return org.futo.voiceinput.shared.RecognitionEngine.fromPreference(
+        useDataStoreValue(org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE),
         android.os.Build.VERSION.SDK_INT >= 27 && ready)
-    val status = stringResource(if (ready) R.string.parakeet_ready else R.string.parakeet_not_ready)
-    val options = if (android.os.Build.VERSION.SDK_INT >= 27) listOf("whisper", "parakeet") else listOf("whisper")
-    DropDownPickerSettingItem(stringResource(R.string.voice_engine), options, selected.preferenceValue,
-        { engine.setValue(it) }, { if (it == "parakeet") "Parakeet · $status" else "Whisper" })
-    // Keep the missing-model prompt from the default-engine flow, and allow
-    // managing an imported model even when Whisper is explicitly selected.
-    val nav = org.futo.inputmethod.latin.uix.LocalNavController.current
-    org.futo.inputmethod.latin.uix.settings.NavigationItem(
-        title = stringResource(if (ready) R.string.parakeet_model else R.string.parakeet_download),
-        subtitle = status,
-        style = NavigationItemStyle.Misc,
-        navigate = { nav?.navigate("parakeetModel") }
-    )
 }
 
 private val visibilityCheckWhisper = @Composable {
-    val context = LocalContext.current
-    val store = remember { org.futo.voiceinput.shared.provisioning.ParakeetStore(context.applicationContext.filesDir) }
-    val state by ParakeetImportUi.state.collectAsState()
-    val ready = remember(state) { store.isReady() }
-    val engine = org.futo.voiceinput.shared.RecognitionEngine.fromPreference(
-        useDataStoreValue(org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE),
-        android.os.Build.VERSION.SDK_INT >= 27 && ready)
-    visibilityCheckNotSystemVoiceInput() && engine == org.futo.voiceinput.shared.RecognitionEngine.Whisper
+    visibilityCheckNotSystemVoiceInput() &&
+        currentBuiltInVoiceEngine() == org.futo.voiceinput.shared.RecognitionEngine.Whisper
+}
+
+/** Cohere Transcribe cannot use the personal dictionary. */
+private val visibilityCheckPersonalDictionary = @Composable {
+    visibilityCheckNotSystemVoiceInput() &&
+        currentBuiltInVoiceEngine() != org.futo.voiceinput.shared.RecognitionEngine.CohereTranscribe
+}
+
+private val visibilityCheckSegmentPreview = @Composable {
+    val engine = currentBuiltInVoiceEngine()
+    visibilityCheckNotSystemVoiceInput() &&
+        org.futo.voiceinput.shared.provisioning.ModelCatalog.entries.any { entry ->
+            entry.segmentPreviewCapable &&
+                org.futo.voiceinput.shared.provisioning.ModelPickerPolicy.engineFor(entry.id) == engine
+        }
 }
 
 val VoiceInputMenu = UserSettingsMenu(
     title = R.string.voice_input_settings_title,
     navPath = "voiceInput", registerNavPath = true,
     settings = listOf(
+        userSettingNavigationItem(
+            title = R.string.voice_transcript_history_title,
+            subtitle = R.string.voice_transcript_history_subtitle,
+            style = NavigationItemStyle.Misc,
+            navigateTo = "voiceTranscriptHistory"
+        ),
+
         userSettingDecorationOnly { SettingsSection(stringResource(R.string.voice_settings_section_provider)) },
 
         UserSetting(
@@ -270,13 +274,18 @@ val VoiceInputMenu = UserSettingsMenu(
 
         userSettingDecorationOnly { SettingsSection(stringResource(R.string.voice_settings_section_recognition)) }.copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
 
-        userSettingDecorationOnly { ParakeetSettings() }.copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
+        userSettingNavigationItem(
+            title = R.string.model_picker_title,
+            subtitle = R.string.model_picker_intro,
+            style = NavigationItemStyle.Misc,
+            navigateTo = "modelPicker"
+        ).copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
 
         userSettingToggleDataStore(
             title = R.string.voice_input_settings_use_personal_dict,
             subtitle = R.string.parakeet_personal_dictionary_subtitle,
             setting = USE_PERSONAL_DICT
-        ).copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
+        ).copy(visibilityCheck = visibilityCheckPersonalDictionary),
 
         userSettingToggleDataStore(
             title = R.string.voice_input_settings_suppress_symbols,
@@ -290,23 +299,18 @@ val VoiceInputMenu = UserSettingsMenu(
         ).copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
 
         userSettingToggleDataStore(
-            title = R.string.voice_input_settings_autostop_vad,
-            subtitle = R.string.voice_input_settings_autostop_vad_subtitle,
+            title = R.string.voice_input_settings_stop_on_silence,
+            subtitle = R.string.voice_input_settings_stop_on_silence_subtitle,
             setting = USE_VAD_AUTOSTOP
         ).copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
 
+        // Cross-engine opt-in: the active recognizer's segment capability
+        // decides whether it has any effect, so no model family is assumed.
         userSettingToggleDataStore(
-            title = R.string.voice_input_settings_animate_bubble,
-            subtitle = R.string.voice_input_settings_animate_bubble_subtitle,
-            setting = ANIMATE_BUBBLE
-        ).copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
-
-        userSettingNavigationItem(
-            title = R.string.voice_input_settings_change_models,
-            subtitle = R.string.voice_input_settings_change_models_subtitle,
-            style = NavigationItemStyle.Misc,
-            navigateTo = "languages"
-        ).copy(visibilityCheck = visibilityCheckWhisper),
+            title = R.string.voice_input_settings_segment_preview,
+            subtitle = R.string.voice_input_settings_segment_preview_subtitle,
+            setting = SEGMENT_PREVIEW
+        ).copy(visibilityCheck = visibilityCheckSegmentPreview),
 
         userSettingDecorationOnly { SettingsSection(stringResource(R.string.voice_settings_section_acceleration)) }.copy(visibilityCheck = visibilityCheckWhisper),
 
@@ -364,7 +368,15 @@ val VoiceInputMenu = UserSettingsMenu(
         // report reachable while Parakeet is the effective engine.
         UserSetting(name = R.string.voice_input_opencl_timings, appearsInSearch = false) {
             val context = LocalContext.current
+            val threads = useDataStore(VOICE_INPUT_THREADS)
             CollapsibleSection(stringResource(R.string.voice_settings_diagnostics)) {
+                DropDownPickerSettingItem(
+                    stringResource(R.string.voice_settings_threads),
+                    SherpaThreads.OPTIONS,
+                    SherpaThreads.fromPreference(threads.value),
+                    { threads.setValue(it) },
+                    { it.toString() }
+                )
                 SettingItem(title = stringResource(R.string.voice_input_opencl_timings), onClick = {
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
                         ClipData.newPlainText("Voice timing diagnostics", OpenClDiagnostics.export(context)))

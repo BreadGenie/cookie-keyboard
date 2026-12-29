@@ -119,14 +119,6 @@ val HideKeyboardWhenHardKeyboardConnected = SettingsKey(
     false
 )
 
-private class UnlockedBroadcastReceiver(val onDeviceUnlocked: () -> Unit) : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_USER_UNLOCKED) {
-            onDeviceUnlocked()
-        }
-    }
-}
-
 open class InputMethodServiceCompose : InputMethodService(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private lateinit var mLifecycleRegistry: LifecycleRegistry
     private lateinit var mViewModelStore: ViewModelStore
@@ -378,7 +370,14 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         jobs.clear()
     }
 
-    private var unlockReceiver = UnlockedBroadcastReceiver { onDeviceUnlocked() }
+    private val deviceStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_USER_UNLOCKED -> onDeviceUnlocked()
+                Intent.ACTION_SCREEN_OFF -> uixManager.onScreenOff()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -394,7 +393,8 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         DataStoreHelper.init(this)
 
         val filter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
-        registerReceiver(unlockReceiver, filter)
+        filter.addAction(Intent.ACTION_SCREEN_OFF)
+        registerReceiver(deviceStateReceiver, filter)
 
         Subtypes.addDefaultSubtypesIfNecessary(this)
 
@@ -511,7 +511,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     private var destroying = false
     override fun onDestroy() {
         destroying = true
-        unregisterReceiver(unlockReceiver)
+        unregisterReceiver(deviceStateReceiver)
         stopJobs()
         viewModelStore.clear()
         uixManager.onDestroy()
@@ -620,7 +620,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         latinIMELegacy.onStartInput(attribute, restarting)
-        uixManager.inputStarted(attribute)
+        uixManager.inputStarted(attribute, restarting)
         //imeManager.onStartInput() // TODO: Is this call needed or not?
     }
 
@@ -628,6 +628,7 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         super.onStartInputView(info, restarting)
         onSizeMaybeUpdated()
         imeManager.onStartInput()
+        uixManager.onInputViewResumed()
         latinIMELegacy.onStartInputView(info, restarting)
         lifecycleScope.launch { uixManager.showUpdateNoticeIfNeeded() }
         updateColorsIfDynamicChanged()
@@ -635,16 +636,30 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        if (finishingInput) {
+            uixManager.onInputFinishing()
+        } else {
+            // Transient hide (e.g. back/swipe-down): input continues in the
+            // same editor, so a voice session suspends instead of cancelling.
+            uixManager.onInputViewHiddenTransient()
+        }
         super.onFinishInputView(finishingInput)
         latinIMELegacy.onFinishInputView(finishingInput)
+        imeManager.onFinishInput(transientHide = !finishingInput)
+    }
+
+    override fun onUnbindInput() {
+        // An editor app that dies while the keyboard is hidden gets no onFinishInput().
+        imeManager.invalidateVoiceEditor()
         uixManager.onInputFinishing()
-        imeManager.onFinishInput()
+        super.onUnbindInput()
     }
 
     override fun onFinishInput() {
+        imeManager.invalidateVoiceEditor()
+        uixManager.onInputFinishing()
         super.onFinishInput()
         latinIMELegacy.onFinishInput()
-        uixManager.onInputFinishing()
     }
 
     private fun changeInputMethodSubtype(newSubtype: InputMethodSubtype?) {
@@ -662,7 +677,9 @@ class LatinIME : InputMethodServiceCompose(), LatinIMELegacy.SuggestionStripCont
         super.onWindowHidden()
         org.futo.voiceinput.shared.sherpa.SherpaResidency.keyboardVisible(false)
         latinIMELegacy.onWindowHidden()
-        uixManager.onInputFinishing()
+        // Window hidden can be a transient hide of the same editor; only a
+        // preceding finishingInput=true (or onFinishInput) ends the session.
+        uixManager.onInputViewHiddenTransient()
     }
 
     override fun onUpdateSelection(

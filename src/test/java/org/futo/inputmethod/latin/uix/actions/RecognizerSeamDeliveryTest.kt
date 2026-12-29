@@ -19,12 +19,15 @@ class RecognizerSeamDeliveryTest {
         override fun cancel(preserveFastResidency: Boolean) { cancelled = true }
     }
     private class Delivery {
-        val queue = ArrayDeque<() -> Unit>()
         val inserts = mutableListOf<String>()
-        var completed = 0
-        val target = VoiceResultDelivery({ queue.addLast(it) }, { it },
-            { inserts.add(it) }, {}, { completed++ })
-        fun drain() { while (queue.isNotEmpty()) queue.removeFirst()() }
+        val completions = mutableListOf<Pair<String, Boolean>>()
+        val target = VoiceResultDelivery(
+            previewEnabled = false,
+            supportsSegmentPreview = false,
+            isFocused = { true },
+            write = { inserts.add(it) },
+            completed = { transcript, inserted -> completions.add(transcript to inserted) }
+        )
     }
 
     @Test fun missingEngineKeyDefersToVerifiedModelReadiness() {
@@ -37,15 +40,28 @@ class RecognizerSeamDeliveryTest {
             org.futo.voiceinput.shared.RecognitionEngine.fromPreference(setting.default, true))
     }
 
+    @Test fun milestoneOneDeliveryDefaultsAreFinalOnlyAndSilenceOptIn() {
+        val segmentPreview = org.futo.inputmethod.latin.uix.SEGMENT_PREVIEW
+        assertEquals(org.futo.voiceinput.shared.SegmentPreviewSetting.KEY, segmentPreview.key.name)
+        assertEquals(org.futo.voiceinput.shared.SegmentPreviewSetting.DEFAULT_ENABLED, segmentPreview.default)
+        assertFalse(segmentPreview.default)
+
+        val stopOnSilence = org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+        assertEquals("use_vad_autostop", stopOnSilence.key.name)
+        assertFalse(stopOnSilence.default)
+
+        assertFalse(org.futo.voiceinput.shared.SilenceStopPolicy.shouldFinalize(
+            stopOnSilence.default, org.futo.voiceinput.shared.DictationTrigger.TapToToggle, 500))
+    }
+
     @Test fun fakeFinalReachesExistingDeliveryExactlyOnce() = runBlocking {
         val delivery = Delivery()
         val engine = FakeEngine { "final" }
         val text = engine.recognize(floatArrayOf(), callback)
         delivery.target.deliver(text)
         delivery.target.deliver(text)
-        delivery.drain()
         assertEquals(listOf("final"), delivery.inserts)
-        assertEquals(1, delivery.completed)
+        assertEquals(listOf("final" to true), delivery.completions)
     }
 
     @Test fun cancellationRejectsEvenANonCooperativeLateDecode() = runBlocking {
@@ -66,17 +82,33 @@ class RecognizerSeamDeliveryTest {
         job.cancel()
         finish.complete(Unit)
         job.join()
-        delivery.drain()
         assertTrue(engine.cancelled)
         assertTrue(delivery.inserts.isEmpty())
-        assertEquals(0, delivery.completed)
+        assertTrue(delivery.completions.isEmpty())
     }
 
     @Test fun blankFakeFinalDoesNotInsert() = runBlocking {
         val delivery = Delivery()
         delivery.target.deliver(FakeEngine { " \n\t" }.recognize(floatArrayOf(), callback))
-        delivery.drain()
         assertTrue(delivery.inserts.isEmpty())
-        assertEquals(1, delivery.completed)
+        assertEquals(listOf(" \n\t" to true), delivery.completions)
+    }
+
+    @Test fun queuedCallbackFromCancelledSessionCannotAffectNewSession() = runBlocking {
+        val queuedMainCallbacks = ArrayDeque<() -> Unit>()
+        val oldSession = Delivery()
+        val oldTranscript = FakeEngine { "old" }.recognize(floatArrayOf(), callback)
+        queuedMainCallbacks.addLast { oldSession.target.deliver(oldTranscript) }
+
+        oldSession.target.invalidate()
+        val newSession = Delivery()
+        val newTranscript = FakeEngine { "new" }.recognize(floatArrayOf(), callback)
+        newSession.target.deliver(newTranscript)
+        queuedMainCallbacks.removeFirst().invoke()
+
+        assertTrue(oldSession.inserts.isEmpty())
+        assertTrue(oldSession.completions.isEmpty())
+        assertEquals(listOf("new"), newSession.inserts)
+        assertEquals(listOf("new" to true), newSession.completions)
     }
 }

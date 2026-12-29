@@ -4,8 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import android.widget.Toast
 import org.futo.voiceinput.shared.opencl.*
 import org.futo.voiceinput.shared.types.openClFile
 import org.futo.voiceinput.shared.ggml.BailLanguageException
@@ -153,7 +151,7 @@ class MultiModelRunner(
                         AndroidFastEngine(modelManager.context.applicationContext), fastSession
                     ).run(
                         file!!, fastKey(file, runConfiguration), samples, glossary, decodingConfiguration.suppressSymbols,
-                        onLoaded = { Toast.makeText(modelManager.context, "Fast dictation (experimental)", Toast.LENGTH_SHORT).show(); callback.updateStatus(InferenceState.Encoding) }
+                        onLoaded = { callback.updateStatus(InferenceState.Encoding) }
                     )
                     OpenClDiagnostics.record(modelManager.context,
                         "mode_requested=fast mode_actual=opencl_fast phase=recognize guard=${telemetry.guard} retry=${telemetry.retry} " +
@@ -163,9 +161,10 @@ class MultiModelRunner(
                     fastText.trim()
                 },
                 stock = { inferStock(samples, runConfiguration, decodingConfiguration, callback, allowedLanguages, bailLanguages, glossary) },
-                unavailable = { withContext(Dispatchers.Main) {
-                    Toast.makeText(modelManager.context, "Fast dictation unavailable; using stock CPU", Toast.LENGTH_LONG).show()
-                } }
+                unavailable = {
+                    OpenClDiagnostics.record(modelManager.context,
+                        "mode_requested=fast mode_actual=stock phase=recognize reason=unavailable")
+                }
             )
         }
         if (openClRuntimeEligible) {
@@ -173,14 +172,15 @@ class MultiModelRunner(
                 experimental = {
                     OpenClClient(modelManager.context.applicationContext).run(
                             file!!, samples, glossary, decodingConfiguration.suppressSymbols,
-                            onLoaded = { Toast.makeText(modelManager.context, "Experimental OpenCL GPU", Toast.LENGTH_SHORT).show(); callback.updateStatus(InferenceState.Encoding) },
+                            onLoaded = { callback.updateStatus(InferenceState.Encoding) },
                             onPartial = { callback.partialResult(it) }
                         ).trim()
                 },
                 stock = { inferStock(samples, runConfiguration, decodingConfiguration, callback, allowedLanguages, bailLanguages, glossary) },
-                unavailable = { withContext(Dispatchers.Main) {
-                    Toast.makeText(modelManager.context, "OpenCL unavailable or model unsupported; using stock CPU", Toast.LENGTH_LONG).show()
-                } }
+                unavailable = {
+                    OpenClDiagnostics.record(modelManager.context,
+                        "mode_requested=opencl mode_actual=stock phase=recognize reason=unavailable")
+                }
             )
         }
         OpenClResources.releaseIdle()
@@ -188,10 +188,9 @@ class MultiModelRunner(
         // or an unsupported/unknown capability): drop any token so a later
         // window reverifies explicitly.
         fastSession.invalidate()
-        // Capability gating is silent: only the existing model/language reason
-        // keeps its existing user-visible hint. No unsolicited driver warning.
-        if (runConfiguration.experimentalOpenCl && !openClModelEligible) withContext(Dispatchers.Main) {
-            Toast.makeText(modelManager.context, "Stock CPU: OpenCL requires English-244 and English only", Toast.LENGTH_LONG).show()
+        if (runConfiguration.experimentalOpenCl && !openClModelEligible) {
+            OpenClDiagnostics.record(modelManager.context,
+                "mode_requested=opencl mode_actual=stock phase=recognize reason=ineligible_model_or_language")
         }
         inferStock(samples, runConfiguration, decodingConfiguration, callback, allowedLanguages, bailLanguages, glossary)
     }
